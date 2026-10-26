@@ -3,10 +3,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ContentScriptContext } from 'wxt/utils/content-script-context';
 import { isDashboard, waitForDashboard } from '../src/dashboard';
 import { reportReady } from '../src/messaging/report-ready';
+import { reportCurrentUser } from '../src/lms/current-user';
 import page from '../entrypoints/lms.content';
 
 vi.mock('wxt/utils/define-content-script', () => ({ defineContentScript: (definition: unknown) => definition }));
 vi.mock('../src/messaging/report-ready', () => ({ reportReady: vi.fn(async () => {}) }));
+vi.mock('../src/lms/current-user', () => ({ reportCurrentUser: vi.fn(async () => {}) }));
 
 // 대시보드 공통 구조: 헤더는 main의 바깥에 있으며, 학기 선택은 비어 있을 수 있다.
 const dashboard = '<header class="xndb-header"></header><main class="xn-main-section"><p></p><div class="xn-head-total-student"></div><div></div></main>';
@@ -143,12 +145,14 @@ describe('common dashboard DOM', () => {
 describe('shared page entrypoint', () => {
   it('initializes a dashboard on a new Canvas path once per document', async () => {
     vi.stubGlobal('location', new URL('https://canvas.ssu.ac.kr/new-dashboard-path'));
+    vi.mocked(reportReady).mockImplementationOnce(() => new Promise(() => {}));
     document.body.innerHTML = dashboard;
     startPage();
     window.dispatchEvent(new Event('wxt:locationchange'));
     document.body.innerHTML = dashboard;
     await vi.advanceTimersByTimeAsync(0);
     expect(reportReady).toHaveBeenCalledExactlyOnceWith();
+    expect(reportCurrentUser).toHaveBeenCalledExactlyOnceWith(controller.signal);
   });
 
   it('does not initialize an outer Canvas shell containing dashboard DOM in an iframe', async () => {
@@ -159,6 +163,7 @@ describe('shared page entrypoint', () => {
     startPage();
     await vi.advanceTimersByTimeAsync(10_000);
     expect(reportReady).not.toHaveBeenCalled();
+    expect(reportCurrentUser).not.toHaveBeenCalled();
   });
 
   it('restarts detection on location change after a timeout', async () => {
@@ -168,6 +173,7 @@ describe('shared page entrypoint', () => {
     document.body.innerHTML = dashboard;
     await vi.advanceTimersByTimeAsync(0);
     expect(reportReady).toHaveBeenCalledExactlyOnceWith();
+    expect(reportCurrentUser).toHaveBeenCalledExactlyOnceWith(controller.signal);
     expect(vi.getTimerCount()).toBe(0);
   });
 
@@ -179,6 +185,7 @@ describe('shared page entrypoint', () => {
     document.body.innerHTML = dashboard;
     await vi.advanceTimersByTimeAsync(0);
     expect(reportReady).toHaveBeenCalledExactlyOnceWith();
+    expect(reportCurrentUser).toHaveBeenCalledExactlyOnceWith(controller.signal);
   });
 
   it('does not initialize on DOM or navigation changes after invalidation', async () => {
@@ -188,6 +195,7 @@ describe('shared page entrypoint', () => {
     window.dispatchEvent(new Event('wxt:locationchange'));
     await vi.advanceTimersByTimeAsync(0);
     expect(reportReady).not.toHaveBeenCalled();
+    expect(reportCurrentUser).not.toHaveBeenCalled();
     expect(vi.getTimerCount()).toBe(0);
   });
 
@@ -196,6 +204,7 @@ describe('shared page entrypoint', () => {
     document.body.innerHTML = dashboard;
     startPage();
     expect(reportReady).not.toHaveBeenCalled();
+    expect(reportCurrentUser).not.toHaveBeenCalled();
     expect(vi.getTimerCount()).toBe(0);
   });
 
@@ -204,6 +213,7 @@ describe('shared page entrypoint', () => {
     document.body.innerHTML = dashboard;
     startPage();
     expect(reportReady).not.toHaveBeenCalled();
+    expect(reportCurrentUser).not.toHaveBeenCalled();
     expect(vi.getTimerCount()).toBe(0);
   });
 });
