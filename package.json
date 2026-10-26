@@ -1,0 +1,29 @@
+{
+  "name": "ssu-lms-helper",
+  "version": "0.0.1",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": "24.13.0",
+    "npm": "11.6.3"
+  },
+  "packageManager": "npm@11.6.3",
+  "scripts": {
+    "postinstall": "wxt prepare",
+    "dev": "wxt -b chrome",
+    "typecheck": "wxt prepare && tsc --noEmit",
+    "test": "vitest run",
+    "build": "wxt build -b chrome"
+  },
+  "dependencies": {
+    "zod": "4.6.6"
+  },
+  "devDependencies": {
+    "happy-dom": "21.0.4",
+    "typescript": "5.9.3",
+    "vite": "8.3.3",
+    "vitest": "5.0.3",
+    "wxt": "0.21.4"
+  }
+}
