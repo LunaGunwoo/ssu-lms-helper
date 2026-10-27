@@ -96,14 +96,14 @@ it('does not start a request for an already invalid context', async () => {
 
 it('reports success without logging profile fields', async () => {
   fetchMock.mockResolvedValue(response(JSON.stringify(profile)));
-  await reportCurrentUser(controller.signal);
+  await expect(reportCurrentUser(controller.signal)).resolves.toEqual({ id: '42', loginId: 'fixture-login' });
   expect(console.info).toHaveBeenCalledExactlyOnceWith('[ssu-lms-helper]', 'CURRENT_USER', 'CONFIRMED');
   expect(console.warn).not.toHaveBeenCalled();
 });
 
 it('reports a network failure without logging the underlying error detail', async () => {
   fetchMock.mockRejectedValue(new Error('Private transport error detail'));
-  await reportCurrentUser(controller.signal);
+  await expect(reportCurrentUser(controller.signal)).resolves.toBeNull();
   expect(console.warn).toHaveBeenCalledExactlyOnceWith('[ssu-lms-helper]', 'CURRENT_USER', 'REQUEST_FAILED');
   expect(console.info).not.toHaveBeenCalled();
   expect(vi.getTimerCount()).toBe(0);

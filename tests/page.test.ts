@@ -4,11 +4,13 @@ import type { ContentScriptContext } from 'wxt/utils/content-script-context';
 import { isDashboard, waitForDashboard } from '../src/dashboard';
 import { reportReady } from '../src/messaging/report-ready';
 import { reportCurrentUser } from '../src/lms/current-user';
+import { reportTermScope } from '../src/lms/terms';
 import page from '../entrypoints/lms.content';
 
 vi.mock('wxt/utils/define-content-script', () => ({ defineContentScript: (definition: unknown) => definition }));
 vi.mock('../src/messaging/report-ready', () => ({ reportReady: vi.fn(async () => {}) }));
-vi.mock('../src/lms/current-user', () => ({ reportCurrentUser: vi.fn(async () => {}) }));
+vi.mock('../src/lms/current-user', () => ({ reportCurrentUser: vi.fn(async () => ({ id: '42', loginId: 'fixture-login' })) }));
+vi.mock('../src/lms/terms', () => ({ reportTermScope: vi.fn(async () => {}) }));
 
 // 대시보드 공통 구조: 헤더는 main의 바깥에 있으며, 학기 선택은 비어 있을 수 있다.
 const dashboard = '<header class="xndb-header"></header><main class="xn-main-section"><p></p><div class="xn-head-total-student"></div><div></div></main>';
@@ -153,6 +155,26 @@ describe('shared page entrypoint', () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(reportReady).toHaveBeenCalledExactlyOnceWith();
     expect(reportCurrentUser).toHaveBeenCalledExactlyOnceWith(controller.signal);
+    expect(reportTermScope).toHaveBeenCalledExactlyOnceWith({ id: '42', loginId: 'fixture-login' }, document, controller.signal);
+  });
+
+  it('does not start terms lookup when current user lookup fails', async () => {
+    vi.mocked(reportCurrentUser).mockResolvedValueOnce(null);
+    document.body.innerHTML = dashboard;
+    startPage();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(reportTermScope).not.toHaveBeenCalled();
+  });
+
+  it('ignores a late user result after invalidation', async () => {
+    let resolveUser!: (user: { id: string; loginId: string }) => void;
+    vi.mocked(reportCurrentUser).mockReturnValueOnce(new Promise(resolve => { resolveUser = resolve; }));
+    document.body.innerHTML = dashboard;
+    startPage();
+    controller.abort();
+    resolveUser({ id: '42', loginId: 'fixture-login' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(reportTermScope).not.toHaveBeenCalled();
   });
 
   it('does not initialize an outer Canvas shell containing dashboard DOM in an iframe', async () => {
