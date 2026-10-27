@@ -10,6 +10,28 @@ export class LmsRequestError extends Error {
   }
 }
 
+function readToken(): string {
+  const cookie = document.cookie.split(';').map(part => part.trim()).find(part => part.startsWith('xn_api_token='));
+  try {
+    const token = decodeURIComponent(cookie?.slice('xn_api_token='.length) ?? '');
+    if (token.trim()) return token;
+  } catch { /* Malformed cookie values require authentication again. */ }
+  throw new LmsRequestError('AUTH_REQUIRED');
+}
+
+export async function getLearningXJson(path: string, signal: AbortSignal): Promise<unknown> {
+  for (let attempt = 0; ; attempt++) {
+    signal.throwIfAborted();
+    const token = readToken();
+    try {
+      return await getJson(path, signal, { Accept: 'application/json', Authorization: `Bearer ${token}` });
+    } catch (error) {
+      if (attempt === 0 && error instanceof LmsRequestError && error.status === 401) continue;
+      throw error;
+    }
+  }
+}
+
 export async function getJson(
   path: string,
   signal: AbortSignal,

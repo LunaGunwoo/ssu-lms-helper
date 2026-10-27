@@ -155,7 +155,85 @@ describe('shared page entrypoint', () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(reportReady).toHaveBeenCalledExactlyOnceWith();
     expect(reportCurrentUser).toHaveBeenCalledExactlyOnceWith(controller.signal);
-    expect(reportTermScope).toHaveBeenCalledExactlyOnceWith({ id: '42', loginId: 'fixture-login' }, document, controller.signal);
+    expect(reportTermScope).toHaveBeenCalledExactlyOnceWith({ id: '42', loginId: 'fixture-login' }, document, controller.signal, expect.any(Function));
+  });
+
+  it('collects the latest confirmed terms and cancels obsolete requests across selection and context changes', async () => {
+    const actual = await vi.importActual<typeof import('../src/lms/terms')>('../src/lms/terms');
+    vi.mocked(reportTermScope).mockImplementationOnce(actual.reportTermScope);
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.spyOn(document, 'cookie', 'get').mockReturnValue('xn_api_token=fixture-token');
+    const requests: { ids: string[]; signal: AbortSignal; complete: (data: unknown) => void }[] = [];
+    const response = (data: unknown, url: string) => Object.defineProperty(new Response(JSON.stringify(data)), 'url', { value: url });
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = new URL(String(input));
+      if (url.pathname.endsWith('/terms')) return response({ enrollment_terms: [{ id: 10, name: 'Term A' }, { id: 20, name: 'Term B' }] }, url.href);
+      return new Promise(resolve => {
+        requests.push({ ids: url.searchParams.getAll('term_ids[]'), signal: init!.signal!, complete: data => resolve(response(data, url.href)) });
+      });
+    });
+    const render = (ids: string[] | null) => {
+      document.body.innerHTML = `<header class="xndb-header">${ids === null ? '' : `<div class="xndb-header-selected_term-wrap">${ids.map(id =>
+        `<button class="xndb-header-selected_term-button" value="${id}"></button>`).join('')}</div>`}</header><main class="xn-main-section"></main>`;
+    };
+    const course = (termId: number) => [{ id: 101, term_id: termId, name: 'Private course', ended: true }];
+    const courseLogs = () => info.mock.calls.filter(call => call[1] === 'COURSES');
+
+    render(['20', '10', '20']);
+    startPage();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(requests[0]?.ids).toEqual(['10', '20']);
+    render(['10', '20']);
+    await vi.advanceTimersByTimeAsync(300);
+    expect(requests).toHaveLength(1);
+    render(['20']);
+    await vi.advanceTimersByTimeAsync(299);
+    expect(requests).toHaveLength(1);
+    expect(requests[0]?.signal.aborted).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(requests[0]?.signal.aborted).toBe(true);
+    expect(requests[1]?.ids).toEqual(['20']);
+    requests[0]!.complete(course(10));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(courseLogs()).toEqual([]);
+    expect(warn).not.toHaveBeenCalled();
+    requests[1]!.complete(course(20));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(courseLogs()).toEqual([['[ssu-lms-helper]', 'COURSES', 'CONFIRMED', { count: 1 }]]);
+
+    render(['10']);
+    await vi.advanceTimersByTimeAsync(300);
+    render([]);
+    await vi.advanceTimersByTimeAsync(300);
+    expect(requests[2]?.signal.aborted).toBe(true);
+    expect(requests).toHaveLength(3);
+    requests[2]!.complete(course(10));
+    await vi.advanceTimersByTimeAsync(0);
+    render(['20']);
+    await vi.advanceTimersByTimeAsync(300);
+    render(null);
+    await vi.advanceTimersByTimeAsync(300);
+    expect(requests[3]?.signal.aborted).toBe(true);
+    requests[3]!.complete(course(20));
+    render(['10', '99']);
+    await vi.advanceTimersByTimeAsync(300);
+    render(['bad']);
+    await vi.advanceTimersByTimeAsync(300);
+    expect(requests).toHaveLength(4);
+    render(['10']);
+    await vi.advanceTimersByTimeAsync(300);
+    controller.abort();
+    expect(requests[4]?.signal.aborted).toBe(true);
+    requests[4]!.complete(course(10));
+    render(['20']);
+    await vi.advanceTimersByTimeAsync(300);
+    expect(requests).toHaveLength(5);
+    expect(courseLogs()).toHaveLength(1);
+    expect(warn.mock.calls.filter(call => call[1] === 'COURSES')).toEqual([]);
+    expect(fetchMock.mock.calls.filter(call => String(call[0]).includes('/terms?'))).toHaveLength(1);
+    expect(reportCurrentUser).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it('does not start terms lookup when current user lookup fails', async () => {

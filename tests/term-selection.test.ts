@@ -84,11 +84,14 @@ it('reports a missing area after ten seconds and recovers when it appears', asyn
 it('debounces replacements, ignores unchanged sets and validates every selected ID without refetching', async () => {
   render(['20', '10', '20']);
   fetchMock.mockResolvedValue(response());
-  await reportTermScope(user, document, controller.signal);
+  const changed = vi.fn();
+  await reportTermScope(user, document, controller.signal, changed);
   expect(console.info).toHaveBeenCalledExactlyOnceWith('[ssu-lms-helper]', 'TERM_SCOPE', 'CONFIRMED', { count: 2 });
+  expect(changed).toHaveBeenCalledExactlyOnceWith({ status: 'CONFIRMED', ids: ['10', '20'] });
   render(['10', '20']);
   await vi.advanceTimersByTimeAsync(300);
   expect(console.info).toHaveBeenCalledOnce();
+  expect(changed).toHaveBeenCalledOnce();
   render(['20']);
   await vi.advanceTimersByTimeAsync(299);
   expect(console.info).toHaveBeenCalledOnce();
@@ -100,9 +103,11 @@ it('debounces replacements, ignores unchanged sets and validates every selected 
   render(['20', '99']);
   await vi.advanceTimersByTimeAsync(300);
   expect(console.warn).toHaveBeenCalledExactlyOnceWith('[ssu-lms-helper]', 'TERM_SCOPE', 'INVALID');
+  expect(changed).toHaveBeenLastCalledWith({ status: 'INVALID', ids: [] });
   render([]);
   await vi.advanceTimersByTimeAsync(300);
   expect(console.info).toHaveBeenLastCalledWith('[ssu-lms-helper]', 'TERM_SCOPE', 'NONE');
+  expect(changed).toHaveBeenLastCalledWith({ status: 'NONE', ids: [] });
   expect(fetchMock).toHaveBeenCalledOnce();
 });
 
