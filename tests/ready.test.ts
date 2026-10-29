@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { isCanvasUrl, handleReadyMessage, readyReplySchema, type ReadyMessage } from '../src/messaging/ready';
 
 const extensionId = 'test-extension';
@@ -70,4 +70,19 @@ describe('ready diagnostics', () => {
       ok: false, error: { code: 'INVALID_SENDER' },
     });
   });
+});
+it('validates messages under strict CSP without attempting dynamic functions', async () => {
+  const { z } = await import('zod');
+  z.config({ jitless: false });
+  vi.resetModules();
+  const blockedFunction = vi.fn(function blockedDynamicFunction() { throw new EvalError('CSP blocks dynamic functions'); });
+  vi.stubGlobal('Function', blockedFunction);
+  try {
+    const { readyMessageSchema } = await import('../src/messaging/ready');
+    expect(readyMessageSchema.safeParse(frame).success).toBe(true);
+    expect(blockedFunction).not.toHaveBeenCalled();
+  } finally {
+    vi.unstubAllGlobals();
+    z.config({ jitless: true });
+  }
 });

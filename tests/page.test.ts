@@ -3,13 +3,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ContentScriptContext } from 'wxt/utils/content-script-context';
 import { isDashboard, waitForDashboard } from '../src/dashboard';
 import { reportReady } from '../src/messaging/report-ready';
-import { reportCurrentUser } from '../src/lms/current-user';
+import { getCurrentUser, reportCurrentUser } from '../src/lms/current-user';
 import { reportTermScope } from '../src/lms/terms';
 import page from '../entrypoints/lms.content';
 
 vi.mock('wxt/utils/define-content-script', () => ({ defineContentScript: (definition: unknown) => definition }));
 vi.mock('../src/messaging/report-ready', () => ({ reportReady: vi.fn(async () => {}) }));
-vi.mock('../src/lms/current-user', () => ({ reportCurrentUser: vi.fn(async () => ({ id: '42', loginId: 'fixture-login' })) }));
+vi.mock('../src/lms/current-user', () => ({
+  reportCurrentUser: vi.fn(async () => ({ id: '42', loginId: 'fixture-login' })),
+  getCurrentUser: vi.fn(async () => ({ id: '42', loginId: 'fixture-login' })),
+}));
 vi.mock('../src/lms/terms', () => ({ reportTermScope: vi.fn(async () => {}) }));
 
 // 대시보드 공통 구조: 헤더는 main의 바깥에 있으며, 학기 선택은 비어 있을 수 있다.
@@ -169,6 +172,7 @@ describe('shared page entrypoint', () => {
     const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const url = new URL(String(input));
       if (url.pathname.endsWith('/terms')) return response({ enrollment_terms: [{ id: 10, name: 'Term A' }, { id: 20, name: 'Term B' }] }, url.href);
+      if (url.pathname.endsWith('/assignments') || url.pathname === '/api/v1/courses') return response([], url.href);
       return new Promise(resolve => {
         requests.push({ ids: url.searchParams.getAll('term_ids[]'), signal: init!.signal!, complete: data => resolve(response(data, url.href)) });
       });
@@ -177,7 +181,7 @@ describe('shared page entrypoint', () => {
       document.body.innerHTML = `<header class="xndb-header">${ids === null ? '' : `<div class="xndb-header-selected_term-wrap">${ids.map(id =>
         `<button class="xndb-header-selected_term-button" value="${id}"></button>`).join('')}</div>`}</header><main class="xn-main-section"></main>`;
     };
-    const course = (termId: number) => [{ id: 101, term_id: termId, name: 'Private course', ended: true }];
+    const course = (termId: number) => [{ id: 101, term_id: termId, name: 'Private course', ended: false }];
     const courseLogs = () => info.mock.calls.filter(call => call[1] === 'COURSES');
 
     render(['20', '10', '20']);
@@ -233,6 +237,7 @@ describe('shared page entrypoint', () => {
     expect(warn.mock.calls.filter(call => call[1] === 'COURSES')).toEqual([]);
     expect(fetchMock.mock.calls.filter(call => String(call[0]).includes('/terms?'))).toHaveLength(1);
     expect(reportCurrentUser).toHaveBeenCalledOnce();
+    expect(getCurrentUser).toHaveBeenCalledOnce();
     expect(vi.getTimerCount()).toBe(0);
   });
 
@@ -242,6 +247,79 @@ describe('shared page entrypoint', () => {
     startPage();
     await vi.advanceTimersByTimeAsync(0);
     expect(reportTermScope).not.toHaveBeenCalled();
+  });
+
+  it('cancels assignment pages and queued courses when the term scope changes or disappears', async () => {
+    const actual = await vi.importActual<typeof import('../src/lms/terms')>('../src/lms/terms');
+    vi.mocked(reportTermScope).mockImplementationOnce(actual.reportTermScope);
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.spyOn(document, 'cookie', 'get').mockReturnValue('xn_api_token=fixture-token');
+    const requests: { signal: AbortSignal; complete: () => void }[] = [];
+    const response = (data: unknown, url: string) => Object.defineProperty(new Response(JSON.stringify(data)), 'url', { value: url });
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = new URL(String(input));
+      if (url.pathname.endsWith('/terms')) return response({ enrollment_terms: [{ id: 10, name: 'Term A' }, { id: 20, name: 'Term B' }] }, url.href);
+      if (url.pathname === '/api/v1/courses') return response([], url.href);
+      if (url.pathname.endsWith('/courses')) {
+        const termId = url.searchParams.get('term_ids[]');
+        return response([
+          ...(termId === '10' ? [101, 102, 103, 104, 105] : [201]).map(id => ({ id, term_id: termId, name: 'Private course', ended: false })),
+          { id: 999, term_id: termId, name: 'Ended course', ended: true },
+        ], url.href);
+      }
+      expect(url.pathname).not.toBe('/api/v1/courses/999/assignments');
+      return new Promise(resolve => requests.push({
+        signal: init!.signal!, complete: () => resolve(response([{ id: 1, course_id: url.pathname.split('/')[4], name: 'Private assignment' }], url.href)),
+      }));
+    });
+    const render = (id: string | null) => {
+      document.body.innerHTML = `<header class="xndb-header">${id === null ? '' : `<div class="xndb-header-selected_term-wrap"><button class="xndb-header-selected_term-button" value="${id}"></button></div>`}</header><main class="xn-main-section"></main>`;
+    };
+    const assignmentLogs = () => info.mock.calls.filter(call => call[1] === 'ASSIGNMENTS');
+
+    render('10');
+    startPage();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(requests).toHaveLength(3);
+    render('20');
+    await vi.advanceTimersByTimeAsync(299);
+    expect(requests[0]?.signal.aborted).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(requests).toHaveLength(4);
+    expect(requests.slice(0, 3).every(request => request.signal.aborted)).toBe(true);
+    for (const request of requests.slice(0, 3)) request.complete();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(assignmentLogs()).toEqual([]);
+    expect(getCurrentUser).not.toHaveBeenCalled();
+    requests[3]!.complete();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(assignmentLogs()).toEqual([['[ssu-lms-helper]', 'ASSIGNMENTS', 'CONFIRMED', {
+      succeededCourses: 1, failedCourses: 0, restrictedCourses: 0, accessCheck: 'AVAILABLE', count: 1, invalidItems: 0, unsupportedItems: 0, hiddenItems: 0, unknownItems: 1,
+    }]]);
+    expect(getCurrentUser).toHaveBeenCalledOnce();
+
+    render('10');
+    await vi.advanceTimersByTimeAsync(300);
+    expect(requests).toHaveLength(7);
+    render(null);
+    await vi.advanceTimersByTimeAsync(300);
+    for (const request of requests.slice(4)) {
+      expect(request.signal.aborted).toBe(true);
+      request.complete();
+    }
+    await vi.advanceTimersByTimeAsync(0);
+    render('20');
+    await vi.advanceTimersByTimeAsync(300);
+    expect(requests).toHaveLength(8);
+    controller.abort();
+    expect(requests[7]?.signal.aborted).toBe(true);
+    requests[7]!.complete();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(assignmentLogs()).toHaveLength(1);
+    expect(warn.mock.calls.filter(call => call[1] === 'ASSIGNMENTS')).toEqual([]);
+    expect(fetchMock.mock.calls.filter(call => String(call[0]).includes('/terms?'))).toHaveLength(1);
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it('ignores a late user result after invalidation', async () => {

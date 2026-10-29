@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { getLearningXJson, lmsIdSchema, LmsRequestError } from './client';
+import { canvasPageUrl, getJsonPage, getLearningXJson, lmsIdSchema, LmsRequestError, nextCanvasPage } from './client';
 
 const coursesSchema = z.array(z.object({
   id: lmsIdSchema,
@@ -22,15 +22,45 @@ export async function getCourses(termIds: readonly string[], signal: AbortSignal
   if (!courses.success || courses.data.some(course => !ids.has(course.termId))) {
     throw new LmsRequestError('INVALID_RESPONSE');
   }
-  return [...new Map(courses.data.map(course => [course.id, course])).values()];
+  return [...new Map(courses.data.map(course => [course.id, course])).values()].filter(course => !course.ended);
 }
 
-export async function reportCourses(termIds: readonly string[], signal: AbortSignal): Promise<void> {
+export async function reportCourses(termIds: readonly string[], signal: AbortSignal): Promise<Course[] | null> {
   try {
     const courses = await getCourses(termIds, signal);
-    if (!signal.aborted) console.info('[ssu-lms-helper]', 'COURSES', 'CONFIRMED', { count: courses.length });
+    if (signal.aborted) return null;
+    console.info('[ssu-lms-helper]', 'COURSES', 'CONFIRMED', { count: courses.length });
+    return courses;
   } catch (error) {
     if (!signal.aborted) console.warn('[ssu-lms-helper]', 'COURSES',
       error instanceof LmsRequestError ? error.code : 'REQUEST_FAILED');
+    return null;
   }
+}
+
+const courseAccessSchema = z.array(z.object({
+  id: lmsIdSchema,
+  access_restricted_by_date: z.unknown().optional().transform(value => typeof value === 'boolean' ? value : null),
+}));
+
+export async function getRestrictedCourseIds(signal: AbortSignal): Promise<Set<string>> {
+  signal.throwIfAborted();
+  const pathname = '/api/v1/courses';
+  let url: string | null = 'https://canvas.ssu.ac.kr/api/v1/courses?per_page=100&state[]=available&state[]=completed&state[]=unpublished';
+  const visited = new Set<string>();
+  const records = new Map<string, boolean | null>();
+  while (url) {
+    if (visited.size === 100 || visited.has(url)) throw new LmsRequestError('INVALID_RESPONSE');
+    visited.add(url);
+    const page = await getJsonPage(url, signal);
+    canvasPageUrl(page.url, url, pathname);
+    const parsed = courseAccessSchema.safeParse(page.data);
+    if (!parsed.success) throw new LmsRequestError('INVALID_RESPONSE');
+    for (const row of parsed.data) {
+      if (records.has(row.id) && records.get(row.id) !== row.access_restricted_by_date) throw new LmsRequestError('INVALID_RESPONSE');
+      records.set(row.id, row.access_restricted_by_date);
+    }
+    url = nextCanvasPage(page.link, page.url, pathname);
+  }
+  return new Set([...records].filter(([, restricted]) => restricted === true).map(([id]) => id));
 }

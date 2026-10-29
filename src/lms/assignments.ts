@@ -1,0 +1,195 @@
+import { z } from 'zod';
+import { canvasPageUrl, getJsonPage, lmsIdSchema, LmsRequestError, nextCanvasPage } from './client';
+import { getCurrentUser, type CurrentUser } from './current-user';
+import { getRestrictedCourseIds, type Course } from './courses';
+
+const isoDateSchema = z.iso.datetime({ offset: true });
+const dateSchema = z.unknown().optional().transform(value => {
+  if (value === null) return { kind: 'none' } as const;
+  const parsed = isoDateSchema.safeParse(value);
+  if (parsed.success) return { kind: 'known', at: new Date(parsed.data).toISOString() } as const;
+  return { kind: 'unknown', reason: value === undefined ? 'missing' : 'invalid' } as const;
+});
+const booleanSchema = z.unknown().optional().transform(value => typeof value === 'boolean' ? value : null);
+const workflowSchema = z.enum(['unsubmitted', 'submitted', 'pending_review', 'graded', 'unknown']).catch('unknown');
+const submissionTypeSchema = z.enum([
+  'discussion_topic', 'online_quiz', 'on_paper', 'none', 'external_tool', 'online_text_entry',
+  'online_url', 'online_upload', 'media_recording', 'student_annotation', 'unknown',
+]);
+const submissionSchema = z.object({
+  workflow_state: workflowSchema,
+  submitted_at: dateSchema,
+  excused: booleanSchema,
+  redo_request: booleanSchema,
+  assignment_visible: booleanSchema,
+}).transform(submission => ({
+  workflowState: submission.workflow_state,
+  submittedAt: submission.submitted_at,
+  excused: submission.excused,
+  redoRequest: submission.redo_request,
+  assignmentVisible: submission.assignment_visible,
+})).nullable().catch(null);
+const assignmentSchema = z.object({
+  id: lmsIdSchema,
+  course_id: lmsIdSchema,
+  name: z.string().trim().min(1),
+  due_at: dateSchema,
+  unlock_at: dateSchema,
+  updated_at: dateSchema,
+  published: booleanSchema,
+  locked_for_user: booleanSchema,
+  submission_types: z.array(submissionTypeSchema.catch('unknown')).catch(['unknown']),
+  submission: submissionSchema,
+}).transform(item => ({
+  id: item.id, courseId: item.course_id, title: item.name,
+  due: item.due_at, unlock: item.unlock_at, updatedAt: item.updated_at,
+  published: item.published, lockedForUser: item.locked_for_user,
+  submissionTypes: item.submission_types, submission: item.submission,
+}));
+export type Assignment = z.infer<typeof assignmentSchema>;
+export type AssignmentResult = {
+  items: Assignment[];
+  invalidItems: number;
+  unsupportedItems: number;
+  hiddenItems: number;
+  unknownItems: number;
+};
+
+function hasUnknownInfo(item: Assignment): boolean {
+  const submission = item.submission;
+  return item.due.kind === 'unknown' || item.unlock.kind === 'unknown' || item.updatedAt.kind === 'unknown' ||
+    item.published === null || item.lockedForUser === null || !item.submissionTypes.length || item.submissionTypes.includes('unknown') ||
+    !submission || submission.workflowState === 'unknown' || submission.submittedAt.kind === 'unknown' ||
+    submission.excused === null || submission.redoRequest === null || submission.assignmentVisible === null;
+}
+
+export async function getAssignments(courseId: string, signal: AbortSignal): Promise<AssignmentResult> {
+  signal.throwIfAborted();
+  const id = lmsIdSchema.safeParse(courseId);
+  if (!id.success) throw new LmsRequestError('INVALID_RESPONSE');
+  const pathname = `/api/v1/courses/${id.data}/assignments`;
+  let url: string | null = `https://canvas.ssu.ac.kr${pathname}?include[]=submission&per_page=100`;
+  const visited = new Set<string>();
+  const seen = new Set<string>();
+  const result: AssignmentResult = { items: [], invalidItems: 0, unsupportedItems: 0, hiddenItems: 0, unknownItems: 0 };
+  while (url) {
+    if (visited.size === 100 || visited.has(url)) throw new LmsRequestError('INVALID_RESPONSE');
+    visited.add(url);
+    const page = await getJsonPage(url, signal);
+    canvasPageUrl(page.url, url, pathname);
+    if (!Array.isArray(page.data)) throw new LmsRequestError('INVALID_RESPONSE');
+    for (const input of page.data) {
+      const parsed = assignmentSchema.safeParse(input);
+      if (!parsed.success || parsed.data.courseId !== id.data) {
+        result.invalidItems++;
+        continue;
+      }
+      const item = parsed.data;
+      if (seen.has(item.id)) continue;
+      seen.add(item.id);
+      if (item.submissionTypes.some(type => type === 'online_quiz' || type === 'discussion_topic')) {
+        result.unsupportedItems++;
+      } else if (item.published === false || item.submission?.assignmentVisible === false) {
+        result.hiddenItems++;
+      } else {
+        result.items.push(item);
+        if (hasUnknownInfo(item)) result.unknownItems++;
+      }
+    }
+    url = nextCanvasPage(page.link, page.url, pathname);
+  }
+  return result;
+}
+
+export async function reportAssignments(courses: readonly Course[], user: CurrentUser, signal: AbortSignal): Promise<void> {
+  if (signal.aborted) return;
+  const controller = new AbortController();
+  const abort = () => controller.abort();
+  signal.addEventListener('abort', abort, { once: true });
+  let cursor = 0;
+  let stopCode: LmsRequestError['code'] | 'ACCOUNT_CHANGED' | undefined;
+  let accountCheck: Promise<CurrentUser> | undefined;
+  // Reuse the first check only within this batch; the final check stays independent.
+  const checkAccount = async () => {
+    try {
+      const current = await (accountCheck ??= getCurrentUser(controller.signal));
+      if (controller.signal.aborted) return;
+      if (current.id !== user.id || current.loginId !== user.loginId) {
+        stopCode = 'ACCOUNT_CHANGED';
+        controller.abort();
+      }
+    } catch (error) {
+      if (!controller.signal.aborted) {
+        stopCode = error instanceof LmsRequestError ? error.code : 'REQUEST_FAILED';
+        controller.abort();
+      }
+    }
+  };
+  const summary = {
+    succeededCourses: 0, failedCourses: 0, restrictedCourses: 0, count: 0,
+    invalidItems: 0, unsupportedItems: 0, hiddenItems: 0, unknownItems: 0,
+    accessCheck: 'AVAILABLE' as 'AVAILABLE' | 'UNAVAILABLE',
+  };
+  try {
+    let restricted = new Set<string>();
+    if (courses.length) {
+      try {
+        restricted = await getRestrictedCourseIds(controller.signal);
+      } catch (error) {
+        if (!controller.signal.aborted) {
+          summary.accessCheck = 'UNAVAILABLE';
+          if (error instanceof LmsRequestError && error.code === 'AUTH_REQUIRED') await checkAccount();
+        }
+      }
+    }
+    await Promise.all(Array.from({ length: Math.min(3, courses.length) }, async () => {
+      while (!controller.signal.aborted) {
+        const course = courses[cursor++];
+        if (!course) return;
+        if (restricted.has(course.id)) {
+          summary.restrictedCourses++;
+          continue;
+        }
+        try {
+          const result = await getAssignments(course.id, controller.signal);
+          if (controller.signal.aborted) return;
+          summary.succeededCourses++;
+          summary.count += result.items.length;
+          summary.invalidItems += result.invalidItems;
+          summary.unsupportedItems += result.unsupportedItems;
+          summary.hiddenItems += result.hiddenItems;
+          summary.unknownItems += result.unknownItems;
+        } catch (error) {
+          if (controller.signal.aborted) return;
+          if (error instanceof LmsRequestError && error.code === 'AUTH_REQUIRED') {
+            await checkAccount();
+            if (controller.signal.aborted) return;
+          }
+          summary.failedCourses++;
+        }
+      }
+    }));
+    signal.throwIfAborted();
+    if (stopCode) {
+      console.warn('[ssu-lms-helper]', 'ASSIGNMENTS', stopCode);
+      return;
+    }
+    const current = await getCurrentUser(controller.signal);
+    if (signal.aborted) return;
+    if (current.id !== user.id || current.loginId !== user.loginId) {
+      console.warn('[ssu-lms-helper]', 'ASSIGNMENTS', 'ACCOUNT_CHANGED');
+      return;
+    }
+    if (summary.failedCourses || summary.invalidItems) {
+      console.warn('[ssu-lms-helper]', 'ASSIGNMENTS', summary.succeededCourses ? 'PARTIAL' : 'FAILED', summary);
+    } else {
+      console.info('[ssu-lms-helper]', 'ASSIGNMENTS', summary.restrictedCourses ? 'PARTIAL' : 'CONFIRMED', summary);
+    }
+  } catch (error) {
+    if (!signal.aborted) console.warn('[ssu-lms-helper]', 'ASSIGNMENTS',
+      error instanceof LmsRequestError ? error.code : 'REQUEST_FAILED');
+  } finally {
+    controller.abort();
+    signal.removeEventListener('abort', abort);
+  }
+}

@@ -1,5 +1,8 @@
 import { z } from 'zod';
 
+// Both entrypoints load this module before creating any Zod object schemas.
+z.config({ jitless: true });
+
 export const PAGE_MATCHES = ['https://canvas.ssu.ac.kr/*'];
 
 const readyTypeSchema = z.literal('FRAME_READY');

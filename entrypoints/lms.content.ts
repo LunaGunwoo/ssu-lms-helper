@@ -2,9 +2,10 @@ import { defineContentScript } from 'wxt/utils/define-content-script';
 import { waitForDashboard } from '../src/dashboard';
 import { isCanvasUrl, PAGE_MATCHES } from '../src/messaging/ready';
 import { reportReady } from '../src/messaging/report-ready';
-import { reportCurrentUser } from '../src/lms/current-user';
+import { reportCurrentUser, type CurrentUser } from '../src/lms/current-user';
 import { reportTermScope, type TermScope } from '../src/lms/terms';
 import { reportCourses } from '../src/lms/courses';
+import { reportAssignments } from '../src/lms/assignments';
 
 export default defineContentScript({
   matches: PAGE_MATCHES,
@@ -18,11 +19,14 @@ export default defineContentScript({
     let stopDetection = () => {};
     let courseController: AbortController | undefined;
     ctx.signal.addEventListener('abort', () => courseController?.abort(), { once: true });
-    const onTermScope = (scope: TermScope) => {
+    const onTermScope = (scope: TermScope, user: CurrentUser) => {
       courseController?.abort();
       if (ctx.isInvalid || scope.status !== 'CONFIRMED') return;
       courseController = new AbortController();
-      void reportCourses(scope.ids, courseController.signal);
+      const signal = courseController.signal;
+      void reportCourses(scope.ids, signal).then(courses => {
+        if (courses && !signal.aborted) return reportAssignments(courses, user, signal);
+      });
     };
     const detect = () => {
       if (initialized || ctx.isInvalid) return;
@@ -31,7 +35,7 @@ export default defineContentScript({
         initialized = true;
         void reportReady();
         void reportCurrentUser(ctx.signal).then(user => {
-          if (user && !ctx.isInvalid) return reportTermScope(user, document, ctx.signal, onTermScope);
+          if (user && !ctx.isInvalid) return reportTermScope(user, document, ctx.signal, scope => onTermScope(scope, user));
         });
       }, ctx.signal);
     };
