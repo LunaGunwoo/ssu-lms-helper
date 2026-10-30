@@ -40,6 +40,7 @@ const assignmentSchema = z.object({
   submissionTypes: item.submission_types, submission: item.submission,
 }));
 export type Assignment = z.infer<typeof assignmentSchema>;
+export type AssignmentState = 'excused' | 'resubmit_required' | 'submitted' | 'review_required' | 'incomplete' | 'unknown';
 export type AssignmentResult = {
   items: Assignment[];
   invalidItems: number;
@@ -47,6 +48,21 @@ export type AssignmentResult = {
   hiddenItems: number;
   unknownItems: number;
 };
+
+export function getAssignmentState(assignment: Assignment): AssignmentState {
+  const submission = assignment.submission;
+  if (!submission) return 'unknown';
+  if (submission.excused === true) return 'excused';
+  if (submission.redoRequest === true) return 'resubmit_required';
+  // Missing optional flags do not override an explicit submission state.
+  if (submission.workflowState === 'submitted' || submission.workflowState === 'pending_review') return 'submitted';
+  if (submission.workflowState === 'graded') {
+    if (submission.submittedAt.kind === 'known') return 'submitted';
+    if (submission.submittedAt.kind === 'none') return 'review_required';
+  }
+  if (submission.workflowState === 'unsubmitted' && submission.submittedAt.kind === 'none') return 'incomplete';
+  return 'unknown';
+}
 
 function hasUnknownInfo(item: Assignment): boolean {
   const submission = item.submission;
@@ -94,8 +110,9 @@ export async function getAssignments(courseId: string, signal: AbortSignal): Pro
   return result;
 }
 
-export async function reportAssignments(courses: readonly Course[], user: CurrentUser, signal: AbortSignal): Promise<void> {
-  if (signal.aborted) return;
+// Return the next hidden unlock time so the page can schedule a fresh collection.
+export async function reportAssignments(courses: readonly Course[], user: CurrentUser, signal: AbortSignal): Promise<number | null> {
+  if (signal.aborted) return null;
   const controller = new AbortController();
   const abort = () => controller.abort();
   signal.addEventListener('abort', abort, { once: true });
@@ -119,7 +136,7 @@ export async function reportAssignments(courses: readonly Course[], user: Curren
     }
   };
   const summary = {
-    succeededCourses: 0, failedCourses: 0, restrictedCourses: 0, count: 0,
+    succeededCourses: 0, failedCourses: 0, restrictedCourses: 0, count: 0, displayedCount: 0,
     invalidItems: 0, unsupportedItems: 0, hiddenItems: 0, unknownItems: 0,
     accessCheck: 'AVAILABLE' as 'AVAILABLE' | 'UNAVAILABLE',
   };
@@ -167,20 +184,32 @@ export async function reportAssignments(courses: readonly Course[], user: Curren
     signal.throwIfAborted();
     if (stopCode) {
       console.warn('[ssu-lms-helper]', 'ASSIGNMENTS', stopCode);
-      return;
+      return null;
     }
     const current = await getCurrentUser(controller.signal);
-    if (signal.aborted) return;
+    if (signal.aborted) return null;
     if (current.id !== user.id || current.loginId !== user.loginId) {
       console.warn('[ssu-lms-helper]', 'ASSIGNMENTS', 'ACCOUNT_CHANGED');
-      return;
+      return null;
     }
+    const now = Date.now();
+    let nextUnlockAt: number | null = null;
+    const items = courses.flatMap(course => (itemsByCourse.get(course.id) ?? []).map(item => ({
+      courseName: course.name, ...item, officialState: getAssignmentState(item),
+    }))).filter(item => item.officialState !== 'submitted' && item.officialState !== 'excused').filter(item => {
+      if (item.unlock.kind !== 'known') return true;
+      const at = Date.parse(item.unlock.at);
+      if (at <= now) return true;
+      nextUnlockAt = nextUnlockAt === null ? at : Math.min(nextUnlockAt, at);
+      return false;
+    });
+    summary.displayedCount = items.length;
     if (summary.failedCourses || summary.invalidItems) {
       console.warn('[ssu-lms-helper]', 'ASSIGNMENTS', summary.succeededCourses ? 'PARTIAL' : 'FAILED', summary);
     } else {
       console.info('[ssu-lms-helper]', 'ASSIGNMENTS', summary.restrictedCourses ? 'PARTIAL' : 'CONFIRMED', summary);
     }
-    if (summary.count) {
+    if (summary.displayedCount) {
       const formatter = new Intl.DateTimeFormat('ko-KR', {
         timeZone: 'Asia/Seoul', year: 'numeric', month: '2-digit', day: '2-digit',
         hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
@@ -189,19 +218,22 @@ export async function reportAssignments(courses: readonly Course[], user: Curren
         ? formatter.format(new Date(date.at)) : date?.kind === 'none' ? `${label} 없음` : `${label} 확인 필요`;
       const formatBoolean = (value: boolean | null | undefined) => value === true ? '예' : value === false ? '아니오' : '확인 필요';
       const order = { known: 0, none: 1, unknown: 2 };
-      const items = courses.flatMap(course => (itemsByCourse.get(course.id) ?? []).map(item => ({ courseName: course.name, ...item })));
       console.table(items.sort((a, b) => order[a.due.kind] - order[b.due.kind] ||
         (a.due.kind === 'known' && b.due.kind === 'known' ? Date.parse(a.due.at) - Date.parse(b.due.at) : 0)
       ).map(item => ({
         courseName: item.courseName,
         title: item.title,
+        unlock: formatDate(item.unlock, '시작일'),
         due: formatDate(item.due, '마감'),
+        lockedForUser: formatBoolean(item.lockedForUser),
         'submission.workflowState': item.submission && item.submission.workflowState !== 'unknown' ? item.submission.workflowState : '확인 필요',
         'submission.submittedAt': formatDate(item.submission?.submittedAt, '제출 시각'),
         'submission.excused': formatBoolean(item.submission?.excused),
         'submission.redoRequest': formatBoolean(item.submission?.redoRequest),
+        officialState: item.officialState,
       })));
     }
+    return nextUnlockAt;
   } catch (error) {
     if (!signal.aborted) console.warn('[ssu-lms-helper]', 'ASSIGNMENTS',
       error instanceof LmsRequestError ? error.code : 'REQUEST_FAILED');
@@ -209,4 +241,5 @@ export async function reportAssignments(courses: readonly Course[], user: Curren
     controller.abort();
     signal.removeEventListener('abort', abort);
   }
+  return null;
 }

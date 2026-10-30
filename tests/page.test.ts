@@ -6,6 +6,7 @@ import { reportReady } from '../src/messaging/report-ready';
 import { getCurrentUser, reportCurrentUser } from '../src/lms/current-user';
 import { reportTermScope } from '../src/lms/terms';
 import { reportPendingVideos } from '../src/lms/pending-videos';
+import { LmsRequestError } from '../src/lms/client';
 import page from '../entrypoints/lms.content';
 
 vi.mock('wxt/utils/define-content-script', () => ({ defineContentScript: (definition: unknown) => definition }));
@@ -387,13 +388,13 @@ describe('shared page entrypoint', () => {
     requests[3]!.complete();
     await vi.advanceTimersByTimeAsync(0);
     expect(assignmentLogs()).toEqual([['[ssu-lms-helper]', 'ASSIGNMENTS', 'CONFIRMED', {
-      succeededCourses: 1, failedCourses: 0, restrictedCourses: 0, accessCheck: 'AVAILABLE', count: 1, invalidItems: 0, unsupportedItems: 0, hiddenItems: 0, unknownItems: 1,
+      succeededCourses: 1, failedCourses: 0, restrictedCourses: 0, accessCheck: 'AVAILABLE', count: 1, displayedCount: 1, invalidItems: 0, unsupportedItems: 0, hiddenItems: 0, unknownItems: 1,
     }]]);
     expect(getCurrentUser).toHaveBeenCalledOnce();
 
     expect(console.table).toHaveBeenCalledExactlyOnceWith([{
-      courseName: 'Private course', title: 'Private assignment', due: '마감 확인 필요',
-      'submission.workflowState': '확인 필요', 'submission.submittedAt': '제출 시각 확인 필요', 'submission.excused': '확인 필요', 'submission.redoRequest': '확인 필요',
+      courseName: 'Private course', title: 'Private assignment', unlock: '시작일 확인 필요', due: '마감 확인 필요', lockedForUser: '확인 필요',
+      'submission.workflowState': '확인 필요', 'submission.submittedAt': '제출 시각 확인 필요', 'submission.excused': '확인 필요', 'submission.redoRequest': '확인 필요', officialState: 'unknown',
     }]);
     render('10');
     await vi.advanceTimersByTimeAsync(300);
@@ -489,6 +490,202 @@ describe('shared page entrypoint', () => {
     startPage();
     expect(reportReady).not.toHaveBeenCalled();
     expect(reportCurrentUser).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
+describe('assignment unlock refresh', () => {
+  const now = Date.parse('2026-10-20T16:00:00Z');
+  const maxDelay = 2_147_483_647;
+
+  async function setup(unlocks: number[]) {
+    vi.setSystemTime(now);
+    const terms = await vi.importActual<typeof import('../src/lms/terms')>('../src/lms/terms');
+    vi.mocked(reportTermScope).mockImplementationOnce(terms.reportTermScope);
+    vi.spyOn(document, 'cookie', 'get').mockReturnValue('xn_api_token=fixture-token');
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const response = (data: unknown, url: string, status = 200) => Object.defineProperty(new Response(JSON.stringify(data), { status }), 'url', { value: url });
+    const rows = (courseId = 101) => unlocks.map((at, index) => ({
+      id: index + 1, course_id: courseId, name: `Fixture ${index}`, due_at: null,
+      unlock_at: new Date(at).toISOString(), updated_at: null, published: true,
+      locked_for_user: false, submission_types: ['online_upload'],
+      submission: { workflow_state: 'unsubmitted', submitted_at: null, excused: false, redo_request: false, assignment_visible: true },
+    }));
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+      const url = new URL(String(input));
+      if (url.pathname.endsWith('/terms')) return response({ enrollment_terms: [{ id: 10, name: 'A' }, { id: 20, name: 'B' }] }, url.href);
+      if (url.pathname === '/api/v1/courses') return response([], url.href);
+      if (url.pathname.endsWith('/learn_activities/courses')) {
+        const term = url.searchParams.get('term_ids[]');
+        return response([{ id: term === '10' ? 101 : 201, term_id: term, name: 'Fixture course', ended: false }], url.href);
+      }
+      if (url.pathname.endsWith('/assignments')) return response(rows(Number(url.pathname.split('/')[4])), url.href);
+      throw new Error('Unexpected fixture URL');
+    });
+    const render = (id: string | null) => {
+      document.body.innerHTML = `<header class="xndb-header">${id === null ? '' : `<div class="xndb-header-selected_term-wrap">${id ? `<button class="xndb-header-selected_term-button" value="${id}"></button>` : ''}</div>`}</header><main class="xn-main-section"></main>`;
+    };
+    render('10');
+    startPage();
+    await vi.advanceTimersByTimeAsync(0);
+    const assignments = () => fetchMock.mock.calls.filter(call => String(call[0]).includes('/assignments?'));
+    const courses = () => fetchMock.mock.calls.filter(call => String(call[0]).includes('/learn_activities/courses?'));
+    const summary = () => info.mock.calls.filter(call => call[1] === 'ASSIGNMENTS').at(-1)?.[3];
+    return { info, warn, fetchMock, render, assignments, courses, summary, response, rows };
+  }
+
+  it('refreshes simultaneous starts once, then schedules the next start without repeating videos or terms', async () => {
+    const h = await setup([now + 1_000, now + 1_000, now + 2_000]);
+    expect(h.summary()).toMatchObject({ count: 3, displayedCount: 0 });
+    expect(console.table).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(1);
+    await vi.advanceTimersByTimeAsync(999);
+    expect(h.assignments()).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(h.assignments()).toHaveLength(2);
+    expect(h.courses()).toHaveLength(2);
+    expect(h.summary()).toMatchObject({ count: 3, displayedCount: 2 });
+    expect(getCurrentUser).toHaveBeenCalledTimes(3);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(h.assignments()).toHaveLength(3);
+    expect(h.summary()).toMatchObject({ count: 3, displayedCount: 3 });
+    expect(getCurrentUser).toHaveBeenCalledTimes(5);
+    expect(reportPendingVideos).toHaveBeenCalledOnce();
+    expect(h.fetchMock.mock.calls.filter(call => String(call[0]).includes('/terms?'))).toHaveLength(1);
+    expect(h.warn).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('waits past the timer limit without requesting before the actual start', async () => {
+    const h = await setup([now + maxDelay + 1_000]);
+    await vi.advanceTimersByTimeAsync(maxDelay);
+    expect(h.assignments()).toHaveLength(1);
+    expect(getCurrentUser).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(1);
+    await vi.advanceTimersByTimeAsync(999);
+    expect(h.assignments()).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(h.assignments()).toHaveLength(2);
+    expect(h.summary()).toMatchObject({ displayedCount: 1 });
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('rechecks the clock after a backwards adjustment and handles a delayed callback', async () => {
+    const h = await setup([now + 1_000]);
+    vi.setSystemTime(now - 5_000);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(h.assignments()).toHaveLength(1);
+    expect(getCurrentUser).toHaveBeenCalledOnce();
+    vi.setSystemTime(now + 5_000);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(h.assignments()).toHaveLength(2);
+    expect(h.summary()).toMatchObject({ displayedCount: 1 });
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each(['none', 'missing', 'disposed'] as const)('cancels the scheduled refresh when the scope becomes %s', async scenario => {
+    const h = await setup([now + 1_000]);
+    if (scenario === 'disposed') controller.abort();
+    else h.render(scenario === 'missing' ? null : '');
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(h.assignments()).toHaveLength(1);
+    expect(getCurrentUser).toHaveBeenCalledOnce();
+    expect(console.table).not.toHaveBeenCalled();
+    expect(h.warn).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(scenario === 'missing' ? 1 : 0);
+    controller.abort();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('rejects the old selection even before the term debounce finishes', async () => {
+    const h = await setup([now + 1_000]);
+    await vi.advanceTimersByTimeAsync(999);
+    h.render('20');
+    await vi.advanceTimersByTimeAsync(1);
+    expect(getCurrentUser).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(299);
+    expect(h.assignments().map(call => new URL(String(call[0])).pathname)).toEqual([
+      '/api/v1/courses/101/assignments', '/api/v1/courses/201/assignments',
+    ]);
+    expect(reportPendingVideos).toHaveBeenCalledTimes(2);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('does not refresh after the dashboard main disappears', async () => {
+    const h = await setup([now + 1_000]);
+    document.querySelector('.xn-main-section')!.remove();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(h.assignments()).toHaveLength(1);
+    expect(getCurrentUser).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each(['id', 'login', 'auth', 'request'] as const)('stops before collecting courses if account revalidation fails: %s', async scenario => {
+    const h = await setup([now + 1_000]);
+    if (scenario === 'id' || scenario === 'login') vi.mocked(getCurrentUser).mockResolvedValueOnce({
+      id: scenario === 'id' ? '43' : '42', loginId: scenario === 'login' ? 'other-fixture' : 'fixture-login',
+    });
+    else vi.mocked(getCurrentUser).mockRejectedValueOnce(new LmsRequestError(scenario === 'auth' ? 'AUTH_REQUIRED' : 'REQUEST_FAILED'));
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(h.courses()).toHaveLength(1);
+    expect(h.assignments()).toHaveLength(1);
+    expect(h.warn).toHaveBeenCalledExactlyOnceWith('[ssu-lms-helper]', 'ASSIGNMENTS',
+      scenario === 'auth' ? 'AUTH_REQUIRED' : scenario === 'request' ? 'REQUEST_FAILED' : 'ACCOUNT_CHANGED');
+    expect(console.table).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('discards a delayed automatic account check after invalidation', async () => {
+    const h = await setup([now + 1_000]);
+    let complete!: (user: { id: string; loginId: string }) => void;
+    vi.mocked(getCurrentUser).mockImplementationOnce(() => new Promise(resolve => { complete = resolve; }));
+    await vi.advanceTimersByTimeAsync(1_000);
+    controller.abort();
+    complete({ id: '42', loginId: 'fixture-login' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.courses()).toHaveLength(1);
+    expect(h.assignments()).toHaveLength(1);
+    expect(h.warn).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('discards a delayed automatic assignment result after deselection', async () => {
+    const h = await setup([now + 1_000]);
+    const original = h.fetchMock.getMockImplementation()!;
+    let complete!: () => void;
+    h.fetchMock.mockImplementation((input, init) => String(input).includes('/assignments?')
+      ? new Promise(resolve => { complete = () => resolve(h.response(h.rows(), String(input))); }) : original(input, init));
+    await vi.advanceTimersByTimeAsync(1_000);
+    h.render('');
+    await vi.advanceTimersByTimeAsync(300);
+    complete();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.assignments()).toHaveLength(2);
+    expect(console.table).not.toHaveBeenCalled();
+    expect(h.warn).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('uses fresh course end flags instead of querying an ended course', async () => {
+    const h = await setup([now + 1_000]);
+    h.fetchMock.mockResolvedValueOnce(h.response([{ id: 101, term_id: 10, name: 'Fixture course', ended: true }],
+      'https://canvas.ssu.ac.kr/learningx/api/v1/learn_activities/courses'));
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(h.courses()).toHaveLength(2);
+    expect(h.assignments()).toHaveLength(1);
+    expect(h.summary()).toMatchObject({ count: 0, displayedCount: 0 });
+    expect(h.warn).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('reports an automatic course request failure without a retry loop or a false assignment success', async () => {
+    const h = await setup([now + 1_000]);
+    h.fetchMock.mockResolvedValueOnce(h.response({}, 'https://canvas.ssu.ac.kr/learningx/api/v1/learn_activities/courses', 503));
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(h.assignments()).toHaveLength(1);
+    expect(h.warn).toHaveBeenCalledExactlyOnceWith('[ssu-lms-helper]', 'COURSES', 'REQUEST_FAILED');
+    expect(h.info.mock.calls.filter(call => call[1] === 'ASSIGNMENTS')).toHaveLength(1);
     expect(vi.getTimerCount()).toBe(0);
   });
 });

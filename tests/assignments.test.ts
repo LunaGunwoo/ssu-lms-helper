@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { getAssignments, reportAssignments } from '../src/lms/assignments';
+import { getAssignments, getAssignmentState, reportAssignments, type Assignment, type AssignmentState } from '../src/lms/assignments';
 import { getRestrictedCourseIds } from '../src/lms/courses';
 
 vi.mock('../src/lms/courses', () => ({ getRestrictedCourseIds: vi.fn() }));
@@ -23,12 +23,16 @@ function assignment(id = 1, courseId = 10) {
   };
 }
 
+function pendingAssignment(id = 1, courseId = 10) {
+  return { ...assignment(id, courseId), submission: { ...assignment().submission, workflow_state: 'unsubmitted', submitted_at: null } };
+}
+
 function response(data: unknown, url = firstUrl, status = 200, link?: string): Response {
   return Object.defineProperty(new Response(JSON.stringify(data), { status, headers: link ? { Link: link } : {} }), 'url', { value: url });
 }
 
 const course = (id: number) => ({ id: String(id), termId: '100', name: 'Private course', ended: false });
-const emptySummary = { succeededCourses: 0, failedCourses: 0, restrictedCourses: 0, count: 0, invalidItems: 0, unsupportedItems: 0, hiddenItems: 0, unknownItems: 0, accessCheck: 'AVAILABLE' };
+const emptySummary = { succeededCourses: 0, failedCourses: 0, restrictedCourses: 0, count: 0, displayedCount: 0, invalidItems: 0, unsupportedItems: 0, hiddenItems: 0, unknownItems: 0, accessCheck: 'AVAILABLE' };
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -74,9 +78,9 @@ describe('assignment adapter', () => {
 
   it('preserves missing, invalid and explicitly absent metadata without inferring false or completion', async () => {
     fetchMock.mockResolvedValue(response([
-      { ...assignment(1), due_at: null, submission: { workflow_state: 'graded', submitted_at: null, excused: null } },
-      { ...assignment(2), due_at: undefined, published: 'false', submission_types: ['future_type'], submission: { workflow_state: 'future_state' } },
-      { ...assignment(3), due_at: '2026-10-20T23:59:37', submission: null },
+      { ...assignment(1), due_at: null, locked_for_user: null, submission: { workflow_state: 'graded', submitted_at: null, excused: null } },
+      { ...assignment(2), due_at: undefined, locked_for_user: 'false', published: 'false', submission_types: ['future_type'], submission: { workflow_state: 'future_state' } },
+      { ...assignment(3), due_at: '2026-10-20T23:59:37', locked_for_user: undefined, submission: null },
       { ...assignment(4), due_at: '2026-02-30T00:00:00Z' },
     ]));
     const result = await getAssignments('10', controller.signal);
@@ -86,6 +90,7 @@ describe('assignment adapter', () => {
     expect(result.items[0]?.submission).toEqual({ workflowState: 'graded', submittedAt: { kind: 'none' }, excused: null, redoRequest: null, assignmentVisible: null });
     expect(result.items[1]).toMatchObject({ published: null, submissionTypes: ['unknown'], submission: { workflowState: 'unknown', submittedAt: { kind: 'unknown', reason: 'missing' } } });
     expect(result.items[2]?.submission).toBeNull();
+    expect(result.items.map(item => item.lockedForUser)).toEqual([null, null, null, false]);
     expect(result.unknownItems).toBe(4);
   });
 
@@ -152,12 +157,95 @@ describe('assignment adapter', () => {
   });
 });
 
+describe('assignment state', () => {
+  const base: Assignment = {
+    id: '1', courseId: '10', title: 'Fixture assignment', due: { kind: 'none' }, unlock: { kind: 'none' }, updatedAt: { kind: 'none' },
+    published: true, lockedForUser: false, submissionTypes: ['online_upload'],
+    submission: { workflowState: 'unsubmitted', submittedAt: { kind: 'none' }, excused: false, redoRequest: false, assignmentVisible: true },
+  };
+  it.each<[Partial<NonNullable<Assignment['submission']>> | null, AssignmentState]>([
+    [null, 'unknown'],
+    [{ excused: true, redoRequest: true }, 'excused'],
+    [{ workflowState: 'submitted', redoRequest: true }, 'resubmit_required'],
+    [{ workflowState: 'submitted', submittedAt: { kind: 'unknown', reason: 'invalid' } }, 'submitted'],
+    [{ workflowState: 'pending_review' }, 'submitted'],
+    [{ workflowState: 'graded', submittedAt: { kind: 'known', at: '2026-10-20T16:00:00.000Z' } }, 'submitted'],
+    [{ workflowState: 'graded' }, 'review_required'],
+    [{ workflowState: 'graded', submittedAt: { kind: 'unknown', reason: 'missing' } }, 'unknown'],
+    [{}, 'incomplete'],
+    [{ submittedAt: { kind: 'known', at: '2026-10-20T16:00:00.000Z' } }, 'unknown'],
+    [{ submittedAt: { kind: 'unknown', reason: 'invalid' } }, 'unknown'],
+    [{ workflowState: 'unknown' }, 'unknown'],
+    [{ excused: null, redoRequest: null }, 'incomplete'],
+    [{ workflowState: 'submitted', excused: null, redoRequest: null }, 'submitted'],
+  ])('classifies submission evidence %j as %s', (changes, expected) => {
+    const item = { ...base, submission: changes === null ? null : { ...base.submission!, ...changes } };
+    const before = structuredClone(item);
+    expect(getAssignmentState(item)).toBe(expected);
+    expect(item).toEqual(before);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
+
 describe('whole-course collection', () => {
+  it('hides only known future unlocks, returns the nearest remaining unlock and shows exact boundaries in Korean time', async () => {
+    const now = Date.parse('2026-10-20T16:00:00Z');
+    vi.setSystemTime(now);
+    const fixtures = [
+      { ...pendingAssignment(1), name: 'Before', unlock_at: '2026-10-20T15:59:59Z' },
+      { ...pendingAssignment(2), name: 'Exact', unlock_at: '2026-10-21T01:00:00+09:00' },
+      { ...pendingAssignment(3), name: 'Nearest', unlock_at: '2026-10-21T01:00:01+09:00' },
+      { ...pendingAssignment(4), name: 'Later', unlock_at: '2026-10-20T16:00:02Z' },
+      { ...pendingAssignment(5), name: 'None', unlock_at: null },
+      { ...pendingAssignment(6), name: 'Missing', unlock_at: undefined },
+      { ...pendingAssignment(7), name: 'Invalid', unlock_at: 'invalid' },
+      { ...assignment(8), name: 'Submitted', unlock_at: '2026-10-20T16:00:00.100Z' },
+      { ...pendingAssignment(9), name: 'Excused', unlock_at: '2026-10-20T16:00:00.200Z',
+        submission: { ...pendingAssignment().submission, excused: true } },
+    ];
+    fetchMock.mockImplementation(async input => String(input).endsWith('/profile') ? response(profile, String(input)) : response(fixtures, String(input)));
+    await expect(reportAssignments([course(10)], user, controller.signal)).resolves.toBe(now + 1_000);
+    expect(console.info).toHaveBeenCalledExactlyOnceWith('[ssu-lms-helper]', 'ASSIGNMENTS', 'CONFIRMED', {
+      ...emptySummary, succeededCourses: 1, count: 9, displayedCount: 5, unknownItems: 2,
+    });
+    const rows = vi.mocked(console.table).mock.calls[0]![0] as Record<string, unknown>[];
+    expect(rows.map(row => [row.title, row.unlock])).toEqual([
+      ['Before', '2026. 10. 21. 00:59:59'], ['Exact', '2026. 10. 21. 01:00:00'], ['None', '시작일 없음'],
+      ['Missing', '시작일 확인 필요'], ['Invalid', '시작일 확인 필요'],
+    ]);
+    expect(rows.every(row => row.officialState === 'incomplete')).toBe(true);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('schedules even when all remaining items are hidden and reads the clock after account confirmation', async () => {
+    const now = Date.parse('2026-10-20T16:00:00Z');
+    vi.setSystemTime(now);
+    let confirm!: () => void;
+    fetchMock.mockImplementation(async input => String(input).endsWith('/profile')
+      ? new Promise(resolve => { confirm = () => resolve(response(profile, String(input))); })
+      : response([{ ...pendingAssignment(), unlock_at: new Date(now + 1_000).toISOString() }], String(input)));
+    const hidden = reportAssignments([course(10)], user, controller.signal);
+    await vi.advanceTimersByTimeAsync(0);
+    confirm();
+    await expect(hidden).resolves.toBe(now + 1_000);
+    expect(console.table).not.toHaveBeenCalled();
+    expect(console.info).toHaveBeenLastCalledWith('[ssu-lms-helper]', 'ASSIGNMENTS', 'CONFIRMED', {
+      ...emptySummary, succeededCourses: 1, count: 1, displayedCount: 0,
+    });
+    const started = reportAssignments([course(10)], user, controller.signal);
+    await vi.advanceTimersByTimeAsync(0);
+    vi.setSystemTime(now + 1_000);
+    confirm();
+    await expect(started).resolves.toBeNull();
+    expect(console.table).toHaveBeenCalledTimes(1);
+  });
+
   it.each([false, true])('reports a nonempty table only after final account confirmation: empty=%s', async empty => {
     let confirm!: () => void;
     fetchMock.mockImplementation(async input => String(input).endsWith('/profile')
       ? new Promise(resolve => { confirm = () => resolve(response(profile, String(input))); })
-      : response(empty ? [] : [assignment()], String(input)));
+      : response(empty ? [] : [pendingAssignment()], String(input)));
     const pending = reportAssignments([course(10)], user, controller.signal);
     await vi.advanceTimersByTimeAsync(0);
     expect(console.info).not.toHaveBeenCalled();
@@ -165,13 +253,13 @@ describe('whole-course collection', () => {
     confirm();
     await pending;
     expect(console.info).toHaveBeenCalledExactlyOnceWith('[ssu-lms-helper]', 'ASSIGNMENTS', 'CONFIRMED', {
-      ...emptySummary, succeededCourses: 1, count: empty ? 0 : 1,
+      ...emptySummary, succeededCourses: 1, count: empty ? 0 : 1, displayedCount: empty ? 0 : 1,
     });
     if (empty) expect(console.table).not.toHaveBeenCalled();
     else {
       expect(console.table).toHaveBeenCalledExactlyOnceWith([{
-        courseName: 'Private course', title: 'Fixture assignment', due: '2026. 10. 20. 23:59:37',
-        'submission.workflowState': 'submitted', 'submission.submittedAt': '2026. 10. 10. 09:00:01', 'submission.excused': '아니오', 'submission.redoRequest': '아니오',
+        courseName: 'Private course', title: 'Fixture assignment', unlock: '시작일 없음', due: '2026. 10. 20. 23:59:37', lockedForUser: '아니오',
+        'submission.workflowState': 'unsubmitted', 'submission.submittedAt': '제출 시각 없음', 'submission.excused': '아니오', 'submission.redoRequest': '아니오', officialState: 'incomplete',
       }]);
       expect(vi.mocked(console.info).mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(console.table).mock.invocationCallOrder[0]!);
     }
@@ -179,14 +267,29 @@ describe('whole-course collection', () => {
     expect(console.warn).not.toHaveBeenCalled();
   });
 
-  it('sorts by deadline with stable course/API ties despite out-of-order responses and preserves submission evidence', async () => {
+  it('keeps total and unknown diagnostics but prints no table when every item is submitted or excused', async () => {
+    const fixtures = [
+      { ...assignment(), submission: { ...assignment().submission, excused: undefined, redo_request: undefined } },
+      { ...assignment(2), submission: { ...assignment().submission, excused: true, redo_request: true } },
+    ];
+    fetchMock.mockImplementation(async input => String(input).endsWith('/profile') ? response(profile, String(input)) : response(fixtures, String(input)));
+    await reportAssignments([course(10)], user, controller.signal);
+    expect(console.info).toHaveBeenCalledExactlyOnceWith('[ssu-lms-helper]', 'ASSIGNMENTS', 'CONFIRMED', {
+      ...emptySummary, succeededCourses: 1, count: 2, displayedCount: 0, unknownItems: 1,
+    });
+    expect(console.table).not.toHaveBeenCalled();
+    expect(console.warn).not.toHaveBeenCalled();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('sorts by deadline with stable course/API ties and preserves submission and lock evidence', async () => {
     const early = '2026-10-20T16:00:00Z';
     const fixtures: Record<string, unknown[]> = {
       '10': [
-        { ...assignment(1), name: 'Missing submission', due_at: undefined, submission: null },
+        { ...assignment(1), name: 'Missing submission', due_at: undefined, locked_for_user: undefined, submission: null },
         { ...assignment(2), name: 'Graded without submission time', due_at: early,
           submission: { workflow_state: 'graded', submitted_at: null, excused: null } },
-        { ...assignment(3), name: 'Submitted', due_at: early, submission: { ...assignment().submission, submitted_at: early } },
+        { ...assignment(3), name: 'Resubmit', due_at: early, locked_for_user: true, submission: { ...assignment().submission, submitted_at: early, redo_request: true } },
       ],
       '11': [
         { ...assignment(1, 11), name: 'Pending review', due_at: early,
@@ -195,8 +298,12 @@ describe('whole-course collection', () => {
           submission: { workflow_state: 'unsubmitted', submitted_at: null, excused: false, redo_request: false } },
         { ...assignment(3, 11), name: 'Future state', due_at: 'invalid',
           submission: { workflow_state: 'future', excused: 'false', redo_request: null } },
+        { ...pendingAssignment(4, 11), name: 'Tied across courses', due_at: early },
       ],
-      '12': [{ ...assignment(1, 12), name: 'Later', due_at: '2026-10-21T03:00:00Z' }],
+      '12': [
+        { ...pendingAssignment(1, 12), name: 'Later', due_at: '2026-10-21T03:00:00Z' },
+        { ...assignment(2, 12), name: 'Submitted and excluded', due_at: early },
+      ],
     };
     const requests = new Map<string, () => void>();
     fetchMock.mockImplementation(async input => {
@@ -210,23 +317,23 @@ describe('whole-course collection', () => {
     for (const id of ['12', '11', '10']) { requests.get(id)!(); await vi.advanceTimersByTimeAsync(0); }
     await pending;
     expect(console.table).toHaveBeenCalledExactlyOnceWith([
-      { courseName: 'Course 10', title: 'Graded without submission time', due: '2026. 10. 21. 01:00:00',
-        'submission.workflowState': 'graded', 'submission.submittedAt': '제출 시각 없음', 'submission.excused': '확인 필요', 'submission.redoRequest': '확인 필요' },
-      { courseName: 'Course 10', title: 'Submitted', due: '2026. 10. 21. 01:00:00',
-        'submission.workflowState': 'submitted', 'submission.submittedAt': '2026. 10. 21. 01:00:00', 'submission.excused': '아니오', 'submission.redoRequest': '아니오' },
-      { courseName: 'Course 11', title: 'Pending review', due: '2026. 10. 21. 01:00:00',
-        'submission.workflowState': 'pending_review', 'submission.submittedAt': '제출 시각 확인 필요', 'submission.excused': '예', 'submission.redoRequest': '예' },
-      { courseName: 'Course 12', title: 'Later', due: '2026. 10. 21. 12:00:00',
-        'submission.workflowState': 'submitted', 'submission.submittedAt': '2026. 10. 10. 09:00:01', 'submission.excused': '아니오', 'submission.redoRequest': '아니오' },
-      { courseName: 'Course 11', title: 'Unsubmitted', due: '마감 없음',
-        'submission.workflowState': 'unsubmitted', 'submission.submittedAt': '제출 시각 없음', 'submission.excused': '아니오', 'submission.redoRequest': '아니오' },
-      { courseName: 'Course 10', title: 'Missing submission', due: '마감 확인 필요',
-        'submission.workflowState': '확인 필요', 'submission.submittedAt': '제출 시각 확인 필요', 'submission.excused': '확인 필요', 'submission.redoRequest': '확인 필요' },
-      { courseName: 'Course 11', title: 'Future state', due: '마감 확인 필요',
-        'submission.workflowState': '확인 필요', 'submission.submittedAt': '제출 시각 확인 필요', 'submission.excused': '확인 필요', 'submission.redoRequest': '확인 필요' },
+      { courseName: 'Course 10', title: 'Graded without submission time', unlock: '시작일 없음', due: '2026. 10. 21. 01:00:00', lockedForUser: '아니오',
+        'submission.workflowState': 'graded', 'submission.submittedAt': '제출 시각 없음', 'submission.excused': '확인 필요', 'submission.redoRequest': '확인 필요', officialState: 'review_required' },
+      { courseName: 'Course 10', title: 'Resubmit', unlock: '시작일 없음', due: '2026. 10. 21. 01:00:00', lockedForUser: '예',
+        'submission.workflowState': 'submitted', 'submission.submittedAt': '2026. 10. 21. 01:00:00', 'submission.excused': '아니오', 'submission.redoRequest': '예', officialState: 'resubmit_required' },
+      { courseName: 'Course 11', title: 'Tied across courses', unlock: '시작일 없음', due: '2026. 10. 21. 01:00:00', lockedForUser: '아니오',
+        'submission.workflowState': 'unsubmitted', 'submission.submittedAt': '제출 시각 없음', 'submission.excused': '아니오', 'submission.redoRequest': '아니오', officialState: 'incomplete' },
+      { courseName: 'Course 12', title: 'Later', unlock: '시작일 없음', due: '2026. 10. 21. 12:00:00', lockedForUser: '아니오',
+        'submission.workflowState': 'unsubmitted', 'submission.submittedAt': '제출 시각 없음', 'submission.excused': '아니오', 'submission.redoRequest': '아니오', officialState: 'incomplete' },
+      { courseName: 'Course 11', title: 'Unsubmitted', unlock: '시작일 없음', due: '마감 없음', lockedForUser: '아니오',
+        'submission.workflowState': 'unsubmitted', 'submission.submittedAt': '제출 시각 없음', 'submission.excused': '아니오', 'submission.redoRequest': '아니오', officialState: 'incomplete' },
+      { courseName: 'Course 10', title: 'Missing submission', unlock: '시작일 없음', due: '마감 확인 필요', lockedForUser: '확인 필요',
+        'submission.workflowState': '확인 필요', 'submission.submittedAt': '제출 시각 확인 필요', 'submission.excused': '확인 필요', 'submission.redoRequest': '확인 필요', officialState: 'unknown' },
+      { courseName: 'Course 11', title: 'Future state', unlock: '시작일 없음', due: '마감 확인 필요', lockedForUser: '아니오',
+        'submission.workflowState': '확인 필요', 'submission.submittedAt': '제출 시각 확인 필요', 'submission.excused': '확인 필요', 'submission.redoRequest': '확인 필요', officialState: 'unknown' },
     ]);
     expect(console.info).toHaveBeenCalledExactlyOnceWith('[ssu-lms-helper]', 'ASSIGNMENTS', 'CONFIRMED', {
-      ...emptySummary, succeededCourses: 3, count: 7, unknownItems: 5,
+      ...emptySummary, succeededCourses: 3, count: 9, displayedCount: 7, unknownItems: 5,
     });
   });
 
@@ -234,17 +341,17 @@ describe('whole-course collection', () => {
     fetchMock.mockImplementation(async input => {
       const url = String(input);
       if (url.endsWith('/profile')) return response(profile, url);
-      if (url.includes('/11/assignments')) return response([assignment(1, 11)], url);
+      if (url.includes('/11/assignments')) return response([pendingAssignment(1, 11)], url);
       if (url.includes('page=2')) return response({}, url, 503);
       return response([assignment()], url, 200, `<${firstUrl}&page=2>; rel="next"`);
     });
     await reportAssignments([10, 11].map(course), user, controller.signal);
     expect(console.warn).toHaveBeenCalledExactlyOnceWith('[ssu-lms-helper]', 'ASSIGNMENTS', 'PARTIAL', {
-      ...emptySummary, succeededCourses: 1, failedCourses: 1, count: 1,
+      ...emptySummary, succeededCourses: 1, failedCourses: 1, count: 1, displayedCount: 1,
     });
     expect(console.table).toHaveBeenCalledExactlyOnceWith([{
-      courseName: 'Private course', title: 'Fixture assignment', due: '2026. 10. 20. 23:59:37',
-      'submission.workflowState': 'submitted', 'submission.submittedAt': '2026. 10. 10. 09:00:01', 'submission.excused': '아니오', 'submission.redoRequest': '아니오',
+      courseName: 'Private course', title: 'Fixture assignment', unlock: '시작일 없음', due: '2026. 10. 20. 23:59:37', lockedForUser: '아니오',
+      'submission.workflowState': 'unsubmitted', 'submission.submittedAt': '제출 시각 없음', 'submission.excused': '아니오', 'submission.redoRequest': '아니오', officialState: 'incomplete',
     }]);
   });
 
@@ -266,7 +373,7 @@ describe('whole-course collection', () => {
     requests[1]!.complete({}, 403);
     await vi.advanceTimersByTimeAsync(0);
     expect(requests).toHaveLength(4);
-    requests[0]!.complete([assignment()]);
+    requests[0]!.complete([pendingAssignment()]);
     requests[2]!.complete({}, 404);
     await vi.advanceTimersByTimeAsync(0);
     expect(requests).toHaveLength(5);
@@ -275,7 +382,7 @@ describe('whole-course collection', () => {
     await pending;
     expect(maxActive).toBe(3);
     expect(fetchMock.mock.calls.filter(call => String(call[0]).endsWith('/profile'))).toHaveLength(2);
-    expect(console.warn).toHaveBeenCalledExactlyOnceWith('[ssu-lms-helper]', 'ASSIGNMENTS', 'PARTIAL', { ...emptySummary, succeededCourses: 2, failedCourses: 3, count: 1 });
+    expect(console.warn).toHaveBeenCalledExactlyOnceWith('[ssu-lms-helper]', 'ASSIGNMENTS', 'PARTIAL', { ...emptySummary, succeededCourses: 2, failedCourses: 3, count: 1, displayedCount: 1 });
     expect(console.info).not.toHaveBeenCalled();
     expect(vi.getTimerCount()).toBe(0);
     expect(console.table).toHaveBeenCalledTimes(1);
@@ -283,9 +390,9 @@ describe('whole-course collection', () => {
   });
 
   it('reports item damage separately from a failed course', async () => {
-    fetchMock.mockImplementation(async input => String(input).endsWith('/profile') ? response(profile, String(input)) : response([assignment(), { id: 0 }], String(input)));
+    fetchMock.mockImplementation(async input => String(input).endsWith('/profile') ? response(profile, String(input)) : response([pendingAssignment(), { id: 0 }], String(input)));
     await reportAssignments([course(10)], user, controller.signal);
-    expect(console.warn).toHaveBeenCalledExactlyOnceWith('[ssu-lms-helper]', 'ASSIGNMENTS', 'PARTIAL', { ...emptySummary, succeededCourses: 1, count: 1, invalidItems: 1 });
+    expect(console.warn).toHaveBeenCalledExactlyOnceWith('[ssu-lms-helper]', 'ASSIGNMENTS', 'PARTIAL', { ...emptySummary, succeededCourses: 1, count: 1, displayedCount: 1, invalidItems: 1 });
     expect(console.table).toHaveBeenCalledTimes(1);
     expect(vi.mocked(console.table).mock.calls[0]![0]).toHaveLength(1);
   });
@@ -334,7 +441,7 @@ describe('whole-course collection', () => {
     requests[3]!.complete({}, 401);
     await vi.advanceTimersByTimeAsync(0);
     expect(checks).toHaveLength(1);
-    requests[2]!.complete([assignment(1, 12)]);
+    requests[2]!.complete([pendingAssignment(1, 12)]);
     requests[4]!.complete([]);
     await vi.advanceTimersByTimeAsync(0);
     expect(checks).toHaveLength(2);
@@ -343,7 +450,7 @@ describe('whole-course collection', () => {
     checks[1]!.complete();
     await pending;
     expect(console.warn).toHaveBeenCalledExactlyOnceWith('[ssu-lms-helper]', 'ASSIGNMENTS', 'PARTIAL', {
-      ...emptySummary, succeededCourses: 2, failedCourses: 3, count: 1,
+      ...emptySummary, succeededCourses: 2, failedCourses: 3, count: 1, displayedCount: 1,
     });
     expect(console.info).not.toHaveBeenCalled();
     expect(vi.getTimerCount()).toBe(0);
