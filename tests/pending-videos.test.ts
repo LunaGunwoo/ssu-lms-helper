@@ -25,6 +25,7 @@ beforeEach(() => {
   vi.stubGlobal('document', { cookie: 'xn_api_token=fixture%3Dtoken' });
   vi.spyOn(console, 'info').mockImplementation(() => {});
   vi.spyOn(console, 'warn').mockImplementation(() => {});
+  vi.spyOn(console, 'table').mockImplementation(() => {});
   controller = new AbortController();
 });
 
@@ -56,6 +57,7 @@ it('requests all selected terms once, joins course names and returns the item li
     credentials: 'same-origin', headers: { Accept: 'application/json', Authorization: 'Bearer fixture=token' }, signal: expect.any(AbortSignal),
   });
   expect(console.info).not.toHaveBeenCalled();
+  expect(console.table).not.toHaveBeenCalled();
 });
 
 it('keeps only supported videos and deduplicates full locators rather than titles or component IDs alone', async () => {
@@ -130,12 +132,44 @@ it('discards a late response after cancellation and sends no new request in the 
   expect(fetchMock).toHaveBeenCalledOnce();
 });
 
-it('reports safe aggregates only after account confirmation and allows the next collector', async () => {
-  fetchMock.mockImplementation(async input => String(input).endsWith('/profile') ? response(profile, String(input)) : response(payload()));
-  await expect(reportPendingVideos(['10'], [course()], user, controller.signal)).resolves.toBe(true);
+it.each([false, true])('reports the summary and nonempty table only after account confirmation: empty=%s', async empty => {
+  let confirm!: () => void;
+  fetchMock.mockImplementation(async input => String(input).endsWith('/profile')
+    ? new Promise(resolve => { confirm = () => resolve(response(profile, String(input))); }) : response(payload(empty ? [] : [video()])));
+  const pending = reportPendingVideos(['10'], [course()], user, controller.signal);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(console.info).not.toHaveBeenCalled();
+  expect(console.table).not.toHaveBeenCalled();
+  confirm();
+  await expect(pending).resolves.toBe(true);
   expect(fetchMock.mock.calls.map(call => String(call[0]).includes('/to_dos') ? 'todos' : 'profile')).toEqual(['todos', 'profile']);
-  expect(console.info).toHaveBeenCalledExactlyOnceWith('[ssu-lms-helper]', 'PENDING_VIDEOS', 'CONFIRMED', { count: 1, invalidItems: 0, unsupportedItems: 0 });
+  expect(console.info).toHaveBeenCalledExactlyOnceWith('[ssu-lms-helper]', 'PENDING_VIDEOS', 'CONFIRMED', { count: empty ? 0 : 1, invalidItems: 0, unsupportedItems: 0 });
+  if (empty) expect(console.table).not.toHaveBeenCalled();
+  else expect(console.table).toHaveBeenCalledExactlyOnceWith([{
+    '과목명': 'Course 1', '동영상 제목': 'Fixture video', '마감(한국시간)': '2026. 10. 20. 23:59:37',
+  }]);
   expect(console.warn).not.toHaveBeenCalled();
+});
+
+it('sorts table rows by deadline, keeps ties stable and distinguishes missing deadlines across the Korean date boundary', async () => {
+  const fixtures = [
+    { ...video(1), title: 'Unknown first', due_date: undefined },
+    { ...video(2), title: 'Later', due_date: '2026-10-21T03:00:00Z' },
+    { ...video(3), title: 'No deadline', due_date: null },
+    { ...video(4), title: 'Earlier', due_date: '2026-10-20T16:00:00Z' },
+    { ...video(5), title: 'Tied', due_date: '2026-10-20T16:00:00Z' },
+    { ...video(6), title: 'Unknown second', due_date: 'invalid' },
+  ];
+  fetchMock.mockImplementation(async input => String(input).endsWith('/profile') ? response(profile, String(input)) : response(payload(fixtures)));
+  await reportPendingVideos(['10'], [course()], user, controller.signal);
+  expect(console.table).toHaveBeenCalledExactlyOnceWith([
+    { '과목명': 'Course 1', '동영상 제목': 'Earlier', '마감(한국시간)': '2026. 10. 21. 01:00:00' },
+    { '과목명': 'Course 1', '동영상 제목': 'Tied', '마감(한국시간)': '2026. 10. 21. 01:00:00' },
+    { '과목명': 'Course 1', '동영상 제목': 'Later', '마감(한국시간)': '2026. 10. 21. 12:00:00' },
+    { '과목명': 'Course 1', '동영상 제목': 'No deadline', '마감(한국시간)': '마감 없음' },
+    { '과목명': 'Course 1', '동영상 제목': 'Unknown first', '마감(한국시간)': '마감 확인 필요' },
+    { '과목명': 'Course 1', '동영상 제목': 'Unknown second', '마감(한국시간)': '마감 확인 필요' },
+  ]);
 });
 
 it('keeps damaged items visible as a partial warning while allowing other collectors', async () => {
@@ -143,6 +177,9 @@ it('keeps damaged items visible as a partial warning while allowing other collec
   await expect(reportPendingVideos(['10'], [course()], user, controller.signal)).resolves.toBe(true);
   expect(console.warn).toHaveBeenCalledExactlyOnceWith('[ssu-lms-helper]', 'PENDING_VIDEOS', 'PARTIAL', { count: 1, invalidItems: 1, unsupportedItems: 0 });
   expect(console.info).not.toHaveBeenCalled();
+  expect(console.table).toHaveBeenCalledExactlyOnceWith([{
+    '과목명': 'Course 1', '동영상 제목': 'Fixture video', '마감(한국시간)': '2026. 10. 20. 23:59:37',
+  }]);
 });
 
 it.each([401, 403, 503])('reports an isolated request failure and still allows assignments if the account is valid: %s', async status => {
@@ -151,6 +188,7 @@ it.each([401, 403, 503])('reports an isolated request failure and still allows a
   expect(console.warn).toHaveBeenCalledExactlyOnceWith('[ssu-lms-helper]', 'PENDING_VIDEOS', status === 503 ? 'REQUEST_FAILED' : 'AUTH_REQUIRED');
   expect(console.info).not.toHaveBeenCalled();
   expect(fetchMock).toHaveBeenCalledTimes(status === 401 ? 3 : 2);
+  expect(console.table).not.toHaveBeenCalled();
 });
 
 it.each([
@@ -163,6 +201,7 @@ it.each([
   await expect(reportPendingVideos(['10'], [course()], user, controller.signal)).resolves.toBe(false);
   expect(console.info).not.toHaveBeenCalled();
   expect(console.warn).toHaveBeenCalledExactlyOnceWith('[ssu-lms-helper]', 'PENDING_VIDEOS', code);
+  expect(console.table).not.toHaveBeenCalled();
 });
 
 it('stays silent and stops the chain if cancelled during the account check', async () => {
@@ -180,4 +219,5 @@ it('stays silent and stops the chain if cancelled during the account check', asy
   expect(fetchMock).toHaveBeenCalledTimes(2);
   expect(console.info).not.toHaveBeenCalled();
   expect(console.warn).not.toHaveBeenCalled();
+  expect(console.table).not.toHaveBeenCalled();
 });

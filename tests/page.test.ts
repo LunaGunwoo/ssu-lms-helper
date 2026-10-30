@@ -25,6 +25,7 @@ let controller: AbortController;
 beforeEach(() => {
   vi.useFakeTimers();
   vi.clearAllMocks();
+  vi.spyOn(console, 'table').mockImplementation(() => {});
   vi.mocked(reportPendingVideos).mockReset().mockResolvedValue(true);
   vi.mocked(getCurrentUser).mockReset().mockResolvedValue({ id: '42', loginId: 'fixture-login' });
   vi.stubGlobal('location', new URL('https://canvas.ssu.ac.kr/'));
@@ -327,11 +328,15 @@ describe('shared page entrypoint', () => {
     pending[0]!.complete();
     await vi.advanceTimersByTimeAsync(0);
     expect(getCurrentUser).not.toHaveBeenCalled();
+    expect(console.table).not.toHaveBeenCalled();
     expect(fetchMock.mock.calls.filter(call => String(call[0]).includes('/assignments?'))).toEqual([]);
     pending[1]!.complete();
     await vi.advanceTimersByTimeAsync(0);
     expect(fetchMock.mock.calls.filter(call => String(call[0]).includes('/assignments?')).map(call => new URL(String(call[0])).pathname)).toEqual(['/api/v1/courses/201/assignments']);
     expect(info.mock.calls.filter(call => call[1] === 'PENDING_VIDEOS')).toEqual([['[ssu-lms-helper]', 'PENDING_VIDEOS', 'CONFIRMED', { count: 1, invalidItems: 0, unsupportedItems: 0 }]]);
+    expect(console.table).toHaveBeenCalledExactlyOnceWith([{
+      '과목명': 'Course', '동영상 제목': 'Fixture video', '마감(한국시간)': '마감 없음',
+    }]);
     expect(warn.mock.calls.filter(call => call[1] === 'PENDING_VIDEOS')).toEqual([]);
   });
 

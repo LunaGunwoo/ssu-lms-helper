@@ -90,6 +90,22 @@ export async function reportPendingVideos(termIds: readonly string[], courses: r
       const summary = { count: result.items.length, invalidItems: result.invalidItems, unsupportedItems: result.unsupportedItems };
       if (result.invalidItems) console.warn('[ssu-lms-helper]', 'PENDING_VIDEOS', 'PARTIAL', summary);
       else console.info('[ssu-lms-helper]', 'PENDING_VIDEOS', 'CONFIRMED', summary);
+      if (result.items.length) {
+        const formatter = new Intl.DateTimeFormat('ko-KR', {
+          timeZone: 'Asia/Seoul', year: 'numeric', month: '2-digit', day: '2-digit',
+          hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
+        });
+        const order = { known: 0, none: 1, unknown: 2 };
+        console.table([...result.items].sort((a, b) => {
+          return order[a.due.kind] - order[b.due.kind] ||
+            (a.due.kind === 'known' && b.due.kind === 'known' ? Date.parse(a.due.at) - Date.parse(b.due.at) : 0);
+        }).map(item => ({
+          '과목명': item.courseName,
+          '동영상 제목': item.title,
+          '마감(한국시간)': item.due.kind === 'known' ? formatter.format(new Date(item.due.at)) :
+            item.due.kind === 'none' ? '마감 없음' : '마감 확인 필요',
+        })));
+      }
     }
     return true;
   } catch (error) {
