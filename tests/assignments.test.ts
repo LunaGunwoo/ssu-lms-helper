@@ -37,6 +37,7 @@ beforeEach(() => {
   vi.stubGlobal('fetch', fetchMock);
   vi.spyOn(console, 'info').mockImplementation(() => {});
   vi.spyOn(console, 'warn').mockImplementation(() => {});
+  vi.spyOn(console, 'table').mockImplementation(() => {});
   controller = new AbortController();
 });
 
@@ -68,6 +69,7 @@ describe('assignment adapter', () => {
       credentials: 'same-origin', headers: { Accept: 'application/json', 'X-Requested-With': 'XMLHttpRequest' }, signal: expect.any(AbortSignal),
     });
     expect(vi.getTimerCount()).toBe(0);
+    expect(console.table).not.toHaveBeenCalled();
   });
 
   it('preserves missing, invalid and explicitly absent metadata without inferring false or completion', async () => {
@@ -151,6 +153,101 @@ describe('assignment adapter', () => {
 });
 
 describe('whole-course collection', () => {
+  it.each([false, true])('reports a nonempty table only after final account confirmation: empty=%s', async empty => {
+    let confirm!: () => void;
+    fetchMock.mockImplementation(async input => String(input).endsWith('/profile')
+      ? new Promise(resolve => { confirm = () => resolve(response(profile, String(input))); })
+      : response(empty ? [] : [assignment()], String(input)));
+    const pending = reportAssignments([course(10)], user, controller.signal);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(console.info).not.toHaveBeenCalled();
+    expect(console.table).not.toHaveBeenCalled();
+    confirm();
+    await pending;
+    expect(console.info).toHaveBeenCalledExactlyOnceWith('[ssu-lms-helper]', 'ASSIGNMENTS', 'CONFIRMED', {
+      ...emptySummary, succeededCourses: 1, count: empty ? 0 : 1,
+    });
+    if (empty) expect(console.table).not.toHaveBeenCalled();
+    else {
+      expect(console.table).toHaveBeenCalledExactlyOnceWith([{
+        '과목명': 'Private course', '과제명': 'Fixture assignment', '마감(한국시간)': '2026. 10. 20. 23:59:37',
+        '제출 상태': 'submitted', '제출 시각(한국시간)': '2026. 10. 10. 09:00:01', '면제': '아니오', '재제출 요청': '아니오',
+      }]);
+      expect(vi.mocked(console.info).mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(console.table).mock.invocationCallOrder[0]!);
+    }
+    expect(fetchMock.mock.calls.map(call => String(call[0]))).toEqual([firstUrl, `${origin}/api/v1/users/self/profile`]);
+    expect(console.warn).not.toHaveBeenCalled();
+  });
+
+  it('sorts by deadline with stable course/API ties despite out-of-order responses and preserves submission evidence', async () => {
+    const early = '2026-10-20T16:00:00Z';
+    const fixtures: Record<string, unknown[]> = {
+      '10': [
+        { ...assignment(1), name: 'Missing submission', due_at: undefined, submission: null },
+        { ...assignment(2), name: 'Graded without submission time', due_at: early,
+          submission: { workflow_state: 'graded', submitted_at: null, excused: null } },
+        { ...assignment(3), name: 'Submitted', due_at: early, submission: { ...assignment().submission, submitted_at: early } },
+      ],
+      '11': [
+        { ...assignment(1, 11), name: 'Pending review', due_at: early,
+          submission: { workflow_state: 'pending_review', submitted_at: 'invalid', excused: true, redo_request: true } },
+        { ...assignment(2, 11), name: 'Unsubmitted', due_at: null,
+          submission: { workflow_state: 'unsubmitted', submitted_at: null, excused: false, redo_request: false } },
+        { ...assignment(3, 11), name: 'Future state', due_at: 'invalid',
+          submission: { workflow_state: 'future', excused: 'false', redo_request: null } },
+      ],
+      '12': [{ ...assignment(1, 12), name: 'Later', due_at: '2026-10-21T03:00:00Z' }],
+    };
+    const requests = new Map<string, () => void>();
+    fetchMock.mockImplementation(async input => {
+      const url = String(input);
+      if (url.endsWith('/profile')) return response(profile, url);
+      const id = new URL(url).pathname.split('/')[4]!;
+      return new Promise(resolve => requests.set(id, () => resolve(response(fixtures[id], url))));
+    });
+    const pending = reportAssignments([10, 11, 12].map(id => ({ ...course(id), name: `Course ${id}` })), user, controller.signal);
+    await vi.advanceTimersByTimeAsync(0);
+    for (const id of ['12', '11', '10']) { requests.get(id)!(); await vi.advanceTimersByTimeAsync(0); }
+    await pending;
+    expect(console.table).toHaveBeenCalledExactlyOnceWith([
+      { '과목명': 'Course 10', '과제명': 'Graded without submission time', '마감(한국시간)': '2026. 10. 21. 01:00:00',
+        '제출 상태': 'graded', '제출 시각(한국시간)': '제출 시각 없음', '면제': '확인 필요', '재제출 요청': '확인 필요' },
+      { '과목명': 'Course 10', '과제명': 'Submitted', '마감(한국시간)': '2026. 10. 21. 01:00:00',
+        '제출 상태': 'submitted', '제출 시각(한국시간)': '2026. 10. 21. 01:00:00', '면제': '아니오', '재제출 요청': '아니오' },
+      { '과목명': 'Course 11', '과제명': 'Pending review', '마감(한국시간)': '2026. 10. 21. 01:00:00',
+        '제출 상태': 'pending_review', '제출 시각(한국시간)': '제출 시각 확인 필요', '면제': '예', '재제출 요청': '예' },
+      { '과목명': 'Course 12', '과제명': 'Later', '마감(한국시간)': '2026. 10. 21. 12:00:00',
+        '제출 상태': 'submitted', '제출 시각(한국시간)': '2026. 10. 10. 09:00:01', '면제': '아니오', '재제출 요청': '아니오' },
+      { '과목명': 'Course 11', '과제명': 'Unsubmitted', '마감(한국시간)': '마감 없음',
+        '제출 상태': 'unsubmitted', '제출 시각(한국시간)': '제출 시각 없음', '면제': '아니오', '재제출 요청': '아니오' },
+      { '과목명': 'Course 10', '과제명': 'Missing submission', '마감(한국시간)': '마감 확인 필요',
+        '제출 상태': '확인 필요', '제출 시각(한국시간)': '제출 시각 확인 필요', '면제': '확인 필요', '재제출 요청': '확인 필요' },
+      { '과목명': 'Course 11', '과제명': 'Future state', '마감(한국시간)': '마감 확인 필요',
+        '제출 상태': '확인 필요', '제출 시각(한국시간)': '제출 시각 확인 필요', '면제': '확인 필요', '재제출 요청': '확인 필요' },
+    ]);
+    expect(console.info).toHaveBeenCalledExactlyOnceWith('[ssu-lms-helper]', 'ASSIGNMENTS', 'CONFIRMED', {
+      ...emptySummary, succeededCourses: 3, count: 7, unknownItems: 5,
+    });
+  });
+
+  it('omits every page of a failed course from the partial table', async () => {
+    fetchMock.mockImplementation(async input => {
+      const url = String(input);
+      if (url.endsWith('/profile')) return response(profile, url);
+      if (url.includes('/11/assignments')) return response([assignment(1, 11)], url);
+      if (url.includes('page=2')) return response({}, url, 503);
+      return response([assignment()], url, 200, `<${firstUrl}&page=2>; rel="next"`);
+    });
+    await reportAssignments([10, 11].map(course), user, controller.signal);
+    expect(console.warn).toHaveBeenCalledExactlyOnceWith('[ssu-lms-helper]', 'ASSIGNMENTS', 'PARTIAL', {
+      ...emptySummary, succeededCourses: 1, failedCourses: 1, count: 1,
+    });
+    expect(console.table).toHaveBeenCalledExactlyOnceWith([{
+      '과목명': 'Private course', '과제명': 'Fixture assignment', '마감(한국시간)': '2026. 10. 20. 23:59:37',
+      '제출 상태': 'submitted', '제출 시각(한국시간)': '2026. 10. 10. 09:00:01', '면제': '아니오', '재제출 요청': '아니오',
+    }]);
+  });
+
   it('limits concurrency to three, continues after failures and rechecks the account before reporting', async () => {
     const requests: { url: string; complete: (data: unknown, status?: number) => void }[] = [];
     let active = 0;
@@ -181,12 +278,16 @@ describe('whole-course collection', () => {
     expect(console.warn).toHaveBeenCalledExactlyOnceWith('[ssu-lms-helper]', 'ASSIGNMENTS', 'PARTIAL', { ...emptySummary, succeededCourses: 2, failedCourses: 3, count: 1 });
     expect(console.info).not.toHaveBeenCalled();
     expect(vi.getTimerCount()).toBe(0);
+    expect(console.table).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(console.table).mock.calls[0]![0]).toHaveLength(1);
   });
 
   it('reports item damage separately from a failed course', async () => {
     fetchMock.mockImplementation(async input => String(input).endsWith('/profile') ? response(profile, String(input)) : response([assignment(), { id: 0 }], String(input)));
     await reportAssignments([course(10)], user, controller.signal);
     expect(console.warn).toHaveBeenCalledExactlyOnceWith('[ssu-lms-helper]', 'ASSIGNMENTS', 'PARTIAL', { ...emptySummary, succeededCourses: 1, count: 1, invalidItems: 1 });
+    expect(console.table).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(console.table).mock.calls[0]![0]).toHaveLength(1);
   });
 
   it('stops pending and queued work when a profile check confirms authentication failure after a course 401', async () => {
@@ -210,6 +311,7 @@ describe('whole-course collection', () => {
     expect(console.info).not.toHaveBeenCalled();
     expect(fetchMock).toHaveBeenCalledTimes(4);
     expect(vi.getTimerCount()).toBe(0);
+    expect(console.table).not.toHaveBeenCalled();
   });
 
   it('shares concurrent and subsequent permission checks within a batch and performs a fresh final check', async () => {
@@ -237,6 +339,7 @@ describe('whole-course collection', () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(checks).toHaveLength(2);
     expect(console.warn).not.toHaveBeenCalled();
+    expect(console.table).not.toHaveBeenCalled();
     checks[1]!.complete();
     await pending;
     expect(console.warn).toHaveBeenCalledExactlyOnceWith('[ssu-lms-helper]', 'ASSIGNMENTS', 'PARTIAL', {
@@ -257,6 +360,7 @@ describe('whole-course collection', () => {
     expect(console.info).not.toHaveBeenCalled();
     expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(vi.getTimerCount()).toBe(0);
+    expect(console.table).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -269,6 +373,7 @@ describe('whole-course collection', () => {
     await reportAssignments([course(10)], user, controller.signal);
     expect(console.warn).toHaveBeenCalledExactlyOnceWith('[ssu-lms-helper]', 'ASSIGNMENTS', code);
     expect(console.info).not.toHaveBeenCalled();
+    expect(console.table).not.toHaveBeenCalled();
   });
 
   it.each([false, true])('cancels a late account response and stays silent after invalidation: course401=%s', async course401 => {
@@ -291,6 +396,7 @@ describe('whole-course collection', () => {
     expect(console.info).not.toHaveBeenCalled();
     expect(console.warn).not.toHaveBeenCalled();
     expect(removeListener).toHaveBeenCalledWith('abort', expect.any(Function));
+    expect(console.table).not.toHaveBeenCalled();
     expect(vi.getTimerCount()).toBe(0);
   });
 
@@ -315,6 +421,7 @@ describe('whole-course collection', () => {
     expect(fetchMock).toHaveBeenCalledTimes(27);
     expect(console.warn).toHaveBeenCalledExactlyOnceWith('[ssu-lms-helper]', 'ASSIGNMENTS', 'FAILED', { ...emptySummary, failedCourses: 25 });
     expect(console.info).not.toHaveBeenCalled();
+    expect(console.table).not.toHaveBeenCalled();
   });
 
   it.each([404, 503])('falls back to full collection if the restriction lookup fails: %s', async status => {
@@ -362,6 +469,7 @@ describe('whole-course collection', () => {
     expect(fetchMock).not.toHaveBeenCalled();
     expect(console.info).not.toHaveBeenCalled();
     expect(console.warn).not.toHaveBeenCalled();
+    expect(console.table).not.toHaveBeenCalled();
   });
 
   it('reports an empty confirmed course scope without assignment requests', async () => {
@@ -371,5 +479,6 @@ describe('whole-course collection', () => {
     expect(fetchMock).toHaveBeenCalledExactlyOnceWith(`${origin}/api/v1/users/self/profile`, expect.any(Object));
     expect(console.info).toHaveBeenCalledExactlyOnceWith('[ssu-lms-helper]', 'ASSIGNMENTS', 'CONFIRMED', emptySummary);
     expect(console.warn).not.toHaveBeenCalled();
+    expect(console.table).not.toHaveBeenCalled();
   });
 });

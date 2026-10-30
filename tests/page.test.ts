@@ -383,6 +383,7 @@ describe('shared page entrypoint', () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(assignmentLogs()).toEqual([]);
     expect(getCurrentUser).not.toHaveBeenCalled();
+    expect(console.table).not.toHaveBeenCalled();
     requests[3]!.complete();
     await vi.advanceTimersByTimeAsync(0);
     expect(assignmentLogs()).toEqual([['[ssu-lms-helper]', 'ASSIGNMENTS', 'CONFIRMED', {
@@ -390,6 +391,10 @@ describe('shared page entrypoint', () => {
     }]]);
     expect(getCurrentUser).toHaveBeenCalledOnce();
 
+    expect(console.table).toHaveBeenCalledExactlyOnceWith([{
+      '과목명': 'Private course', '과제명': 'Private assignment', '마감(한국시간)': '마감 확인 필요',
+      '제출 상태': '확인 필요', '제출 시각(한국시간)': '제출 시각 확인 필요', '면제': '확인 필요', '재제출 요청': '확인 필요',
+    }]);
     render('10');
     await vi.advanceTimersByTimeAsync(300);
     expect(requests).toHaveLength(7);
@@ -408,6 +413,7 @@ describe('shared page entrypoint', () => {
     requests[7]!.complete();
     await vi.advanceTimersByTimeAsync(0);
     expect(assignmentLogs()).toHaveLength(1);
+    expect(console.table).toHaveBeenCalledTimes(1);
     expect(warn.mock.calls.filter(call => call[1] === 'ASSIGNMENTS')).toEqual([]);
     expect(fetchMock.mock.calls.filter(call => String(call[0]).includes('/terms?'))).toHaveLength(1);
     expect(vi.getTimerCount()).toBe(0);

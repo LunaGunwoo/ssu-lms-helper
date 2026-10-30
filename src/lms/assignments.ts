@@ -123,6 +123,7 @@ export async function reportAssignments(courses: readonly Course[], user: Curren
     invalidItems: 0, unsupportedItems: 0, hiddenItems: 0, unknownItems: 0,
     accessCheck: 'AVAILABLE' as 'AVAILABLE' | 'UNAVAILABLE',
   };
+  const itemsByCourse = new Map<string, Assignment[]>();
   try {
     let restricted = new Set<string>();
     if (courses.length) {
@@ -152,6 +153,7 @@ export async function reportAssignments(courses: readonly Course[], user: Curren
           summary.unsupportedItems += result.unsupportedItems;
           summary.hiddenItems += result.hiddenItems;
           summary.unknownItems += result.unknownItems;
+          itemsByCourse.set(course.id, result.items);
         } catch (error) {
           if (controller.signal.aborted) return;
           if (error instanceof LmsRequestError && error.code === 'AUTH_REQUIRED') {
@@ -177,6 +179,28 @@ export async function reportAssignments(courses: readonly Course[], user: Curren
       console.warn('[ssu-lms-helper]', 'ASSIGNMENTS', summary.succeededCourses ? 'PARTIAL' : 'FAILED', summary);
     } else {
       console.info('[ssu-lms-helper]', 'ASSIGNMENTS', summary.restrictedCourses ? 'PARTIAL' : 'CONFIRMED', summary);
+    }
+    if (summary.count) {
+      const formatter = new Intl.DateTimeFormat('ko-KR', {
+        timeZone: 'Asia/Seoul', year: 'numeric', month: '2-digit', day: '2-digit',
+        hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
+      });
+      const formatDate = (date: Assignment['due'] | undefined, label: string) => date?.kind === 'known'
+        ? formatter.format(new Date(date.at)) : date?.kind === 'none' ? `${label} 없음` : `${label} 확인 필요`;
+      const formatBoolean = (value: boolean | null | undefined) => value === true ? '예' : value === false ? '아니오' : '확인 필요';
+      const order = { known: 0, none: 1, unknown: 2 };
+      const items = courses.flatMap(course => (itemsByCourse.get(course.id) ?? []).map(item => ({ courseName: course.name, ...item })));
+      console.table(items.sort((a, b) => order[a.due.kind] - order[b.due.kind] ||
+        (a.due.kind === 'known' && b.due.kind === 'known' ? Date.parse(a.due.at) - Date.parse(b.due.at) : 0)
+      ).map(item => ({
+        '과목명': item.courseName,
+        '과제명': item.title,
+        '마감(한국시간)': formatDate(item.due, '마감'),
+        '제출 상태': item.submission && item.submission.workflowState !== 'unknown' ? item.submission.workflowState : '확인 필요',
+        '제출 시각(한국시간)': formatDate(item.submission?.submittedAt, '제출 시각'),
+        '면제': formatBoolean(item.submission?.excused),
+        '재제출 요청': formatBoolean(item.submission?.redoRequest),
+      })));
     }
   } catch (error) {
     if (!signal.aborted) console.warn('[ssu-lms-helper]', 'ASSIGNMENTS',
