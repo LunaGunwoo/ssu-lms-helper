@@ -2,15 +2,8 @@ import { z } from 'zod';
 import { canvasPageUrl, getJsonPage, lmsIdSchema, LmsRequestError, nextCanvasPage } from './client';
 import { getCurrentUser, type CurrentUser } from './current-user';
 import { getRestrictedCourseIds, type Course } from './courses';
+import { booleanSchema, dateSchema } from './values';
 
-const isoDateSchema = z.iso.datetime({ offset: true });
-const dateSchema = z.unknown().optional().transform(value => {
-  if (value === null) return { kind: 'none' } as const;
-  const parsed = isoDateSchema.safeParse(value);
-  if (parsed.success) return { kind: 'known', at: new Date(parsed.data).toISOString() } as const;
-  return { kind: 'unknown', reason: value === undefined ? 'missing' : 'invalid' } as const;
-});
-const booleanSchema = z.unknown().optional().transform(value => typeof value === 'boolean' ? value : null);
 const workflowSchema = z.enum(['unsubmitted', 'submitted', 'pending_review', 'graded', 'unknown']).catch('unknown');
 const submissionTypeSchema = z.enum([
   'discussion_topic', 'online_quiz', 'on_paper', 'none', 'external_tool', 'online_text_entry',

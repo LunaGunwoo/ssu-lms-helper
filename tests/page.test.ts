@@ -5,6 +5,7 @@ import { isDashboard, waitForDashboard } from '../src/dashboard';
 import { reportReady } from '../src/messaging/report-ready';
 import { getCurrentUser, reportCurrentUser } from '../src/lms/current-user';
 import { reportTermScope } from '../src/lms/terms';
+import { reportPendingVideos } from '../src/lms/pending-videos';
 import page from '../entrypoints/lms.content';
 
 vi.mock('wxt/utils/define-content-script', () => ({ defineContentScript: (definition: unknown) => definition }));
@@ -14,6 +15,7 @@ vi.mock('../src/lms/current-user', () => ({
   getCurrentUser: vi.fn(async () => ({ id: '42', loginId: 'fixture-login' })),
 }));
 vi.mock('../src/lms/terms', () => ({ reportTermScope: vi.fn(async () => {}) }));
+vi.mock('../src/lms/pending-videos', () => ({ reportPendingVideos: vi.fn(async () => true) }));
 
 // 대시보드 공통 구조: 헤더는 main의 바깥에 있으며, 학기 선택은 비어 있을 수 있다.
 const dashboard = '<header class="xndb-header"></header><main class="xn-main-section"><p></p><div class="xn-head-total-student"></div><div></div></main>';
@@ -23,6 +25,8 @@ let controller: AbortController;
 beforeEach(() => {
   vi.useFakeTimers();
   vi.clearAllMocks();
+  vi.mocked(reportPendingVideos).mockReset().mockResolvedValue(true);
+  vi.mocked(getCurrentUser).mockReset().mockResolvedValue({ id: '42', loginId: 'fixture-login' });
   vi.stubGlobal('location', new URL('https://canvas.ssu.ac.kr/'));
   document.body.innerHTML = '';
   controller = new AbortController();
@@ -247,6 +251,88 @@ describe('shared page entrypoint', () => {
     startPage();
     await vi.advanceTimersByTimeAsync(0);
     expect(reportTermScope).not.toHaveBeenCalled();
+  });
+
+  it.each(['success', 'todo_failure', 'account_changed', 'profile_failure', 'cancelled'] as const)(
+    'waits for the pending-video account check before assignments: %s', async scenario => {
+      const terms = await vi.importActual<typeof import('../src/lms/terms')>('../src/lms/terms');
+      const pendingVideos = await vi.importActual<typeof import('../src/lms/pending-videos')>('../src/lms/pending-videos');
+      vi.mocked(reportTermScope).mockImplementationOnce(terms.reportTermScope);
+      vi.mocked(reportPendingVideos).mockImplementationOnce(pendingVideos.reportPendingVideos);
+      const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      vi.spyOn(document, 'cookie', 'get').mockReturnValue('xn_api_token=fixture-token');
+      let complete!: (user: { id: string; loginId: string }) => void;
+      let fail!: (error: Error) => void;
+      vi.mocked(getCurrentUser).mockImplementationOnce(() => new Promise((resolve, reject) => { complete = resolve; fail = reject; }));
+      const response = (data: unknown, url: string, status = 200) => Object.defineProperty(new Response(JSON.stringify(data), { status }), 'url', { value: url });
+      const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+        const url = new URL(String(input));
+        if (url.pathname.endsWith('/terms')) return response({ enrollment_terms: [{ id: 10, name: 'Term' }] }, url.href);
+        if (url.pathname.endsWith('/learn_activities/courses')) return response([{ id: 101, term_id: 10, name: 'Course', ended: false }], url.href);
+        if (url.pathname.endsWith('/to_dos')) return response({ to_dos: [{ course_id: 101, todo_list: [] }] }, url.href, scenario === 'todo_failure' ? 503 : 200);
+        return response([], url.href);
+      });
+      const assignments = () => fetchMock.mock.calls.filter(call => String(call[0]).includes('/assignments?'));
+      document.body.innerHTML = '<header class="xndb-header"><div class="xndb-header-selected_term-wrap"><button class="xndb-header-selected_term-button" value="10"></button></div></header><main class="xn-main-section"></main>';
+      startPage();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(getCurrentUser).toHaveBeenCalledOnce();
+      expect(assignments()).toEqual([]);
+      expect(info.mock.calls.filter(call => call[1] === 'PENDING_VIDEOS')).toEqual([]);
+      if (scenario === 'cancelled') controller.abort();
+      if (scenario === 'profile_failure') fail(new Error('Private failure'));
+      else complete({ id: scenario === 'account_changed' ? '43' : '42', loginId: 'fixture-login' });
+      await vi.advanceTimersByTimeAsync(0);
+      const allowed = scenario === 'success' || scenario === 'todo_failure';
+      expect(assignments()).toHaveLength(allowed ? 1 : 0);
+      expect(getCurrentUser).toHaveBeenCalledTimes(allowed ? 2 : 1);
+      const warnings = warn.mock.calls.filter(call => call[1] === 'PENDING_VIDEOS');
+      expect(warnings).toEqual(scenario === 'todo_failure' || scenario === 'profile_failure'
+        ? [['[ssu-lms-helper]', 'PENDING_VIDEOS', 'REQUEST_FAILED']]
+        : scenario === 'account_changed' ? [['[ssu-lms-helper]', 'PENDING_VIDEOS', 'ACCOUNT_CHANGED']] : []);
+    },
+  );
+
+  it('cancels pending videos on term changes and never starts assignments from the obsolete scope', async () => {
+    const terms = await vi.importActual<typeof import('../src/lms/terms')>('../src/lms/terms');
+    const pendingVideos = await vi.importActual<typeof import('../src/lms/pending-videos')>('../src/lms/pending-videos');
+    vi.mocked(reportTermScope).mockImplementationOnce(terms.reportTermScope);
+    vi.mocked(reportPendingVideos).mockImplementation(pendingVideos.reportPendingVideos);
+    const info = vi.spyOn(console, 'info').mockImplementation(() => {});
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.spyOn(document, 'cookie', 'get').mockReturnValue('xn_api_token=fixture-token');
+    const pending: { signal: AbortSignal; complete: () => void }[] = [];
+    const response = (data: unknown, url: string) => Object.defineProperty(new Response(JSON.stringify(data)), 'url', { value: url });
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = new URL(String(input));
+      if (url.pathname.endsWith('/terms')) return response({ enrollment_terms: [{ id: 10, name: 'A' }, { id: 20, name: 'B' }] }, url.href);
+      const term = url.searchParams.get('term_ids[]');
+      const courseId = term === '10' ? 101 : 201;
+      if (url.pathname.endsWith('/learn_activities/courses')) return response([{ id: courseId, term_id: term, name: 'Course', ended: false }], url.href);
+      if (url.pathname.endsWith('/to_dos')) return new Promise(resolve => pending.push({ signal: init!.signal!, complete: () => resolve(response({ to_dos: [{
+        course_id: courseId, todo_list: [{ component_type: 'commons', commons_type: 'movie', component_id: 1, title: 'Fixture video', due_date: null }],
+      }] }, url.href)) }));
+      return response([], url.href);
+    });
+    const render = (id: string) => { document.body.innerHTML = `<header class="xndb-header"><div class="xndb-header-selected_term-wrap"><button class="xndb-header-selected_term-button" value="${id}"></button></div></header><main class="xn-main-section"></main>`; };
+    render('10');
+    startPage();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(pending).toHaveLength(1);
+    render('20');
+    await vi.advanceTimersByTimeAsync(300);
+    expect(pending[0]?.signal.aborted).toBe(true);
+    expect(pending).toHaveLength(2);
+    pending[0]!.complete();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(getCurrentUser).not.toHaveBeenCalled();
+    expect(fetchMock.mock.calls.filter(call => String(call[0]).includes('/assignments?'))).toEqual([]);
+    pending[1]!.complete();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fetchMock.mock.calls.filter(call => String(call[0]).includes('/assignments?')).map(call => new URL(String(call[0])).pathname)).toEqual(['/api/v1/courses/201/assignments']);
+    expect(info.mock.calls.filter(call => call[1] === 'PENDING_VIDEOS')).toEqual([['[ssu-lms-helper]', 'PENDING_VIDEOS', 'CONFIRMED', { count: 1, invalidItems: 0, unsupportedItems: 0 }]]);
+    expect(warn.mock.calls.filter(call => call[1] === 'PENDING_VIDEOS')).toEqual([]);
   });
 
   it('cancels assignment pages and queued courses when the term scope changes or disappears', async () => {

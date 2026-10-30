@@ -6,6 +6,7 @@ import { reportCurrentUser, type CurrentUser } from '../src/lms/current-user';
 import { reportTermScope, type TermScope } from '../src/lms/terms';
 import { reportCourses } from '../src/lms/courses';
 import { reportAssignments } from '../src/lms/assignments';
+import { reportPendingVideos } from '../src/lms/pending-videos';
 
 export default defineContentScript({
   matches: PAGE_MATCHES,
@@ -24,8 +25,10 @@ export default defineContentScript({
       if (ctx.isInvalid || scope.status !== 'CONFIRMED') return;
       courseController = new AbortController();
       const signal = courseController.signal;
-      void reportCourses(scope.ids, signal).then(courses => {
-        if (courses && !signal.aborted) return reportAssignments(courses, user, signal);
+      void reportCourses(scope.ids, signal).then(async courses => {
+        if (!courses || signal.aborted) return;
+        const canContinue = await reportPendingVideos(scope.ids, courses, user, signal);
+        if (canContinue && !signal.aborted) return reportAssignments(courses, user, signal);
       });
     };
     const detect = () => {
