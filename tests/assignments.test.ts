@@ -170,8 +170,8 @@ describe('whole-course collection', () => {
     if (empty) expect(console.table).not.toHaveBeenCalled();
     else {
       expect(console.table).toHaveBeenCalledExactlyOnceWith([{
-        '과목명': 'Private course', '과제명': 'Fixture assignment', '마감(한국시간)': '2026. 10. 20. 23:59:37',
-        '제출 상태': 'submitted', '제출 시각(한국시간)': '2026. 10. 10. 09:00:01', '면제': '아니오', '재제출 요청': '아니오',
+        courseName: 'Private course', title: 'Fixture assignment', due: '2026. 10. 20. 23:59:37',
+        'submission.workflowState': 'submitted', 'submission.submittedAt': '2026. 10. 10. 09:00:01', 'submission.excused': '아니오', 'submission.redoRequest': '아니오',
       }]);
       expect(vi.mocked(console.info).mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(console.table).mock.invocationCallOrder[0]!);
     }
@@ -210,20 +210,20 @@ describe('whole-course collection', () => {
     for (const id of ['12', '11', '10']) { requests.get(id)!(); await vi.advanceTimersByTimeAsync(0); }
     await pending;
     expect(console.table).toHaveBeenCalledExactlyOnceWith([
-      { '과목명': 'Course 10', '과제명': 'Graded without submission time', '마감(한국시간)': '2026. 10. 21. 01:00:00',
-        '제출 상태': 'graded', '제출 시각(한국시간)': '제출 시각 없음', '면제': '확인 필요', '재제출 요청': '확인 필요' },
-      { '과목명': 'Course 10', '과제명': 'Submitted', '마감(한국시간)': '2026. 10. 21. 01:00:00',
-        '제출 상태': 'submitted', '제출 시각(한국시간)': '2026. 10. 21. 01:00:00', '면제': '아니오', '재제출 요청': '아니오' },
-      { '과목명': 'Course 11', '과제명': 'Pending review', '마감(한국시간)': '2026. 10. 21. 01:00:00',
-        '제출 상태': 'pending_review', '제출 시각(한국시간)': '제출 시각 확인 필요', '면제': '예', '재제출 요청': '예' },
-      { '과목명': 'Course 12', '과제명': 'Later', '마감(한국시간)': '2026. 10. 21. 12:00:00',
-        '제출 상태': 'submitted', '제출 시각(한국시간)': '2026. 10. 10. 09:00:01', '면제': '아니오', '재제출 요청': '아니오' },
-      { '과목명': 'Course 11', '과제명': 'Unsubmitted', '마감(한국시간)': '마감 없음',
-        '제출 상태': 'unsubmitted', '제출 시각(한국시간)': '제출 시각 없음', '면제': '아니오', '재제출 요청': '아니오' },
-      { '과목명': 'Course 10', '과제명': 'Missing submission', '마감(한국시간)': '마감 확인 필요',
-        '제출 상태': '확인 필요', '제출 시각(한국시간)': '제출 시각 확인 필요', '면제': '확인 필요', '재제출 요청': '확인 필요' },
-      { '과목명': 'Course 11', '과제명': 'Future state', '마감(한국시간)': '마감 확인 필요',
-        '제출 상태': '확인 필요', '제출 시각(한국시간)': '제출 시각 확인 필요', '면제': '확인 필요', '재제출 요청': '확인 필요' },
+      { courseName: 'Course 10', title: 'Graded without submission time', due: '2026. 10. 21. 01:00:00',
+        'submission.workflowState': 'graded', 'submission.submittedAt': '제출 시각 없음', 'submission.excused': '확인 필요', 'submission.redoRequest': '확인 필요' },
+      { courseName: 'Course 10', title: 'Submitted', due: '2026. 10. 21. 01:00:00',
+        'submission.workflowState': 'submitted', 'submission.submittedAt': '2026. 10. 21. 01:00:00', 'submission.excused': '아니오', 'submission.redoRequest': '아니오' },
+      { courseName: 'Course 11', title: 'Pending review', due: '2026. 10. 21. 01:00:00',
+        'submission.workflowState': 'pending_review', 'submission.submittedAt': '제출 시각 확인 필요', 'submission.excused': '예', 'submission.redoRequest': '예' },
+      { courseName: 'Course 12', title: 'Later', due: '2026. 10. 21. 12:00:00',
+        'submission.workflowState': 'submitted', 'submission.submittedAt': '2026. 10. 10. 09:00:01', 'submission.excused': '아니오', 'submission.redoRequest': '아니오' },
+      { courseName: 'Course 11', title: 'Unsubmitted', due: '마감 없음',
+        'submission.workflowState': 'unsubmitted', 'submission.submittedAt': '제출 시각 없음', 'submission.excused': '아니오', 'submission.redoRequest': '아니오' },
+      { courseName: 'Course 10', title: 'Missing submission', due: '마감 확인 필요',
+        'submission.workflowState': '확인 필요', 'submission.submittedAt': '제출 시각 확인 필요', 'submission.excused': '확인 필요', 'submission.redoRequest': '확인 필요' },
+      { courseName: 'Course 11', title: 'Future state', due: '마감 확인 필요',
+        'submission.workflowState': '확인 필요', 'submission.submittedAt': '제출 시각 확인 필요', 'submission.excused': '확인 필요', 'submission.redoRequest': '확인 필요' },
     ]);
     expect(console.info).toHaveBeenCalledExactlyOnceWith('[ssu-lms-helper]', 'ASSIGNMENTS', 'CONFIRMED', {
       ...emptySummary, succeededCourses: 3, count: 7, unknownItems: 5,
@@ -243,8 +243,8 @@ describe('whole-course collection', () => {
       ...emptySummary, succeededCourses: 1, failedCourses: 1, count: 1,
     });
     expect(console.table).toHaveBeenCalledExactlyOnceWith([{
-      '과목명': 'Private course', '과제명': 'Fixture assignment', '마감(한국시간)': '2026. 10. 20. 23:59:37',
-      '제출 상태': 'submitted', '제출 시각(한국시간)': '2026. 10. 10. 09:00:01', '면제': '아니오', '재제출 요청': '아니오',
+      courseName: 'Private course', title: 'Fixture assignment', due: '2026. 10. 20. 23:59:37',
+      'submission.workflowState': 'submitted', 'submission.submittedAt': '2026. 10. 10. 09:00:01', 'submission.excused': '아니오', 'submission.redoRequest': '아니오',
     }]);
   });
 

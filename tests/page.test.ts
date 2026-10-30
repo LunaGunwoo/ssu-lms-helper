@@ -335,7 +335,7 @@ describe('shared page entrypoint', () => {
     expect(fetchMock.mock.calls.filter(call => String(call[0]).includes('/assignments?')).map(call => new URL(String(call[0])).pathname)).toEqual(['/api/v1/courses/201/assignments']);
     expect(info.mock.calls.filter(call => call[1] === 'PENDING_VIDEOS')).toEqual([['[ssu-lms-helper]', 'PENDING_VIDEOS', 'CONFIRMED', { count: 1, invalidItems: 0, unsupportedItems: 0 }]]);
     expect(console.table).toHaveBeenCalledExactlyOnceWith([{
-      '과목명': 'Course', '동영상 제목': 'Fixture video', '마감(한국시간)': '마감 없음',
+      courseName: 'Course', title: 'Fixture video', due: '마감 없음',
     }]);
     expect(warn.mock.calls.filter(call => call[1] === 'PENDING_VIDEOS')).toEqual([]);
   });
@@ -392,8 +392,8 @@ describe('shared page entrypoint', () => {
     expect(getCurrentUser).toHaveBeenCalledOnce();
 
     expect(console.table).toHaveBeenCalledExactlyOnceWith([{
-      '과목명': 'Private course', '과제명': 'Private assignment', '마감(한국시간)': '마감 확인 필요',
-      '제출 상태': '확인 필요', '제출 시각(한국시간)': '제출 시각 확인 필요', '면제': '확인 필요', '재제출 요청': '확인 필요',
+      courseName: 'Private course', title: 'Private assignment', due: '마감 확인 필요',
+      'submission.workflowState': '확인 필요', 'submission.submittedAt': '제출 시각 확인 필요', 'submission.excused': '확인 필요', 'submission.redoRequest': '확인 필요',
     }]);
     render('10');
     await vi.advanceTimersByTimeAsync(300);

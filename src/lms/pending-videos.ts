@@ -100,9 +100,9 @@ export async function reportPendingVideos(termIds: readonly string[], courses: r
           return order[a.due.kind] - order[b.due.kind] ||
             (a.due.kind === 'known' && b.due.kind === 'known' ? Date.parse(a.due.at) - Date.parse(b.due.at) : 0);
         }).map(item => ({
-          '과목명': item.courseName,
-          '동영상 제목': item.title,
-          '마감(한국시간)': item.due.kind === 'known' ? formatter.format(new Date(item.due.at)) :
+          courseName: item.courseName,
+          title: item.title,
+          due: item.due.kind === 'known' ? formatter.format(new Date(item.due.at)) :
             item.due.kind === 'none' ? '마감 없음' : '마감 확인 필요',
         })));
       }

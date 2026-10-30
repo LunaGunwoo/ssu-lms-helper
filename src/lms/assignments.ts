@@ -193,13 +193,13 @@ export async function reportAssignments(courses: readonly Course[], user: Curren
       console.table(items.sort((a, b) => order[a.due.kind] - order[b.due.kind] ||
         (a.due.kind === 'known' && b.due.kind === 'known' ? Date.parse(a.due.at) - Date.parse(b.due.at) : 0)
       ).map(item => ({
-        '과목명': item.courseName,
-        '과제명': item.title,
-        '마감(한국시간)': formatDate(item.due, '마감'),
-        '제출 상태': item.submission && item.submission.workflowState !== 'unknown' ? item.submission.workflowState : '확인 필요',
-        '제출 시각(한국시간)': formatDate(item.submission?.submittedAt, '제출 시각'),
-        '면제': formatBoolean(item.submission?.excused),
-        '재제출 요청': formatBoolean(item.submission?.redoRequest),
+        courseName: item.courseName,
+        title: item.title,
+        due: formatDate(item.due, '마감'),
+        'submission.workflowState': item.submission && item.submission.workflowState !== 'unknown' ? item.submission.workflowState : '확인 필요',
+        'submission.submittedAt': formatDate(item.submission?.submittedAt, '제출 시각'),
+        'submission.excused': formatBoolean(item.submission?.excused),
+        'submission.redoRequest': formatBoolean(item.submission?.redoRequest),
       })));
     }
   } catch (error) {

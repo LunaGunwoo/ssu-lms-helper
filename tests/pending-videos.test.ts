@@ -146,7 +146,7 @@ it.each([false, true])('reports the summary and nonempty table only after accoun
   expect(console.info).toHaveBeenCalledExactlyOnceWith('[ssu-lms-helper]', 'PENDING_VIDEOS', 'CONFIRMED', { count: empty ? 0 : 1, invalidItems: 0, unsupportedItems: 0 });
   if (empty) expect(console.table).not.toHaveBeenCalled();
   else expect(console.table).toHaveBeenCalledExactlyOnceWith([{
-    '과목명': 'Course 1', '동영상 제목': 'Fixture video', '마감(한국시간)': '2026. 10. 20. 23:59:37',
+    courseName: 'Course 1', title: 'Fixture video', due: '2026. 10. 20. 23:59:37',
   }]);
   expect(console.warn).not.toHaveBeenCalled();
 });
@@ -163,12 +163,12 @@ it('sorts table rows by deadline, keeps ties stable and distinguishes missing de
   fetchMock.mockImplementation(async input => String(input).endsWith('/profile') ? response(profile, String(input)) : response(payload(fixtures)));
   await reportPendingVideos(['10'], [course()], user, controller.signal);
   expect(console.table).toHaveBeenCalledExactlyOnceWith([
-    { '과목명': 'Course 1', '동영상 제목': 'Earlier', '마감(한국시간)': '2026. 10. 21. 01:00:00' },
-    { '과목명': 'Course 1', '동영상 제목': 'Tied', '마감(한국시간)': '2026. 10. 21. 01:00:00' },
-    { '과목명': 'Course 1', '동영상 제목': 'Later', '마감(한국시간)': '2026. 10. 21. 12:00:00' },
-    { '과목명': 'Course 1', '동영상 제목': 'No deadline', '마감(한국시간)': '마감 없음' },
-    { '과목명': 'Course 1', '동영상 제목': 'Unknown first', '마감(한국시간)': '마감 확인 필요' },
-    { '과목명': 'Course 1', '동영상 제목': 'Unknown second', '마감(한국시간)': '마감 확인 필요' },
+    { courseName: 'Course 1', title: 'Earlier', due: '2026. 10. 21. 01:00:00' },
+    { courseName: 'Course 1', title: 'Tied', due: '2026. 10. 21. 01:00:00' },
+    { courseName: 'Course 1', title: 'Later', due: '2026. 10. 21. 12:00:00' },
+    { courseName: 'Course 1', title: 'No deadline', due: '마감 없음' },
+    { courseName: 'Course 1', title: 'Unknown first', due: '마감 확인 필요' },
+    { courseName: 'Course 1', title: 'Unknown second', due: '마감 확인 필요' },
   ]);
 });
 
@@ -178,7 +178,7 @@ it('keeps damaged items visible as a partial warning while allowing other collec
   expect(console.warn).toHaveBeenCalledExactlyOnceWith('[ssu-lms-helper]', 'PENDING_VIDEOS', 'PARTIAL', { count: 1, invalidItems: 1, unsupportedItems: 0 });
   expect(console.info).not.toHaveBeenCalled();
   expect(console.table).toHaveBeenCalledExactlyOnceWith([{
-    '과목명': 'Course 1', '동영상 제목': 'Fixture video', '마감(한국시간)': '2026. 10. 20. 23:59:37',
+    courseName: 'Course 1', title: 'Fixture video', due: '2026. 10. 20. 23:59:37',
   }]);
 });
 
