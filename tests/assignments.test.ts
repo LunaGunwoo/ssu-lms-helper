@@ -188,6 +188,40 @@ describe('assignment state', () => {
 });
 
 describe('whole-course collection', () => {
+  it('hides only explicit locks and preserves unknown lock values and collection diagnostics', async () => {
+    const fixtures = [true, false, null, undefined, 'true', 'false'].map((locked, index) => ({
+      ...pendingAssignment(index + 1), name: `Lock ${index}`, locked_for_user: locked,
+    }));
+    fetchMock.mockImplementation(async input => String(input).endsWith('/profile') ? response(profile, String(input)) : response(fixtures, String(input)));
+    await expect(reportAssignments([course(10)], user, controller.signal)).resolves.toBeNull();
+    expect(console.info).toHaveBeenCalledExactlyOnceWith('[ssu-lms-helper]', 'ASSIGNMENTS', 'CONFIRMED', {
+      ...emptySummary, succeededCourses: 1, count: 6, displayedCount: 5, unknownItems: 4,
+    });
+    const rows = vi.mocked(console.table).mock.calls[0]![0] as Record<string, unknown>[];
+    expect(rows.map(row => [row.title, row.lockedForUser])).toEqual([
+      ['Lock 1', '아니오'], ['Lock 2', '확인 필요'], ['Lock 3', '확인 필요'], ['Lock 4', '확인 필요'], ['Lock 5', '확인 필요'],
+    ]);
+    expect(console.warn).not.toHaveBeenCalled();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(vi.getTimerCount()).toBe(0);
+    const all = await getAssignments('10', controller.signal);
+    expect(all.items.map(item => item.lockedForUser)).toEqual([true, false, null, null, null, null]);
+    expect(all).toMatchObject({ invalidItems: 0, hiddenItems: 0, unknownItems: 4 });
+  });
+
+  it('reports a confirmed total without a table or a refresh when every remaining item is locked with no future start', async () => {
+    fetchMock.mockImplementation(async input => String(input).endsWith('/profile') ? response(profile, String(input))
+      : response([{ ...pendingAssignment(), locked_for_user: true }], String(input)));
+    await expect(reportAssignments([course(10)], user, controller.signal)).resolves.toBeNull();
+    expect(console.info).toHaveBeenCalledExactlyOnceWith('[ssu-lms-helper]', 'ASSIGNMENTS', 'CONFIRMED', {
+      ...emptySummary, succeededCourses: 1, count: 1, displayedCount: 0,
+    });
+    expect(console.table).not.toHaveBeenCalled();
+    expect(console.warn).not.toHaveBeenCalled();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it('hides only known future unlocks, returns the nearest remaining unlock and shows exact boundaries in Korean time', async () => {
     const now = Date.parse('2026-10-20T16:00:00Z');
     vi.setSystemTime(now);
@@ -282,7 +316,7 @@ describe('whole-course collection', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
-  it('sorts by deadline with stable course/API ties and preserves submission and lock evidence', async () => {
+  it('excludes locked resubmissions and sorts remaining evidence with stable course/API ties', async () => {
     const early = '2026-10-20T16:00:00Z';
     const fixtures: Record<string, unknown[]> = {
       '10': [
@@ -319,8 +353,6 @@ describe('whole-course collection', () => {
     expect(console.table).toHaveBeenCalledExactlyOnceWith([
       { courseName: 'Course 10', title: 'Graded without submission time', unlock: '시작일 없음', due: '2026. 10. 21. 01:00:00', lockedForUser: '아니오',
         'submission.workflowState': 'graded', 'submission.submittedAt': '제출 시각 없음', 'submission.excused': '확인 필요', 'submission.redoRequest': '확인 필요', officialState: 'review_required' },
-      { courseName: 'Course 10', title: 'Resubmit', unlock: '시작일 없음', due: '2026. 10. 21. 01:00:00', lockedForUser: '예',
-        'submission.workflowState': 'submitted', 'submission.submittedAt': '2026. 10. 21. 01:00:00', 'submission.excused': '아니오', 'submission.redoRequest': '예', officialState: 'resubmit_required' },
       { courseName: 'Course 11', title: 'Tied across courses', unlock: '시작일 없음', due: '2026. 10. 21. 01:00:00', lockedForUser: '아니오',
         'submission.workflowState': 'unsubmitted', 'submission.submittedAt': '제출 시각 없음', 'submission.excused': '아니오', 'submission.redoRequest': '아니오', officialState: 'incomplete' },
       { courseName: 'Course 12', title: 'Later', unlock: '시작일 없음', due: '2026. 10. 21. 12:00:00', lockedForUser: '아니오',
@@ -333,7 +365,7 @@ describe('whole-course collection', () => {
         'submission.workflowState': '확인 필요', 'submission.submittedAt': '제출 시각 확인 필요', 'submission.excused': '확인 필요', 'submission.redoRequest': '확인 필요', officialState: 'unknown' },
     ]);
     expect(console.info).toHaveBeenCalledExactlyOnceWith('[ssu-lms-helper]', 'ASSIGNMENTS', 'CONFIRMED', {
-      ...emptySummary, succeededCourses: 3, count: 9, displayedCount: 7, unknownItems: 5,
+      ...emptySummary, succeededCourses: 3, count: 9, displayedCount: 6, unknownItems: 5,
     });
   });
 

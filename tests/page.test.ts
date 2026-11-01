@@ -498,7 +498,7 @@ describe('assignment unlock refresh', () => {
   const now = Date.parse('2026-10-20T16:00:00Z');
   const maxDelay = 2_147_483_647;
 
-  async function setup(unlocks: number[]) {
+  async function setup(unlocks: number[], lockedForUser = false) {
     vi.setSystemTime(now);
     const terms = await vi.importActual<typeof import('../src/lms/terms')>('../src/lms/terms');
     vi.mocked(reportTermScope).mockImplementationOnce(terms.reportTermScope);
@@ -509,7 +509,7 @@ describe('assignment unlock refresh', () => {
     const rows = (courseId = 101) => unlocks.map((at, index) => ({
       id: index + 1, course_id: courseId, name: `Fixture ${index}`, due_at: null,
       unlock_at: new Date(at).toISOString(), updated_at: null, published: true,
-      locked_for_user: false, submission_types: ['online_upload'],
+      locked_for_user: lockedForUser, submission_types: ['online_upload'],
       submission: { workflow_state: 'unsubmitted', submitted_at: null, excused: false, redo_request: false, assignment_visible: true },
     }));
     const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
@@ -555,6 +555,33 @@ describe('assignment unlock refresh', () => {
     expect(h.fetchMock.mock.calls.filter(call => String(call[0]).includes('/terms?'))).toHaveLength(1);
     expect(h.warn).not.toHaveBeenCalled();
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each([false, true])('refreshes an initially locked item at its start and respects the new lock flag: locked=%s', async stillLocked => {
+    const h = await setup([now + 1_000], true);
+    expect(h.summary()).toMatchObject({ count: 1, displayedCount: 0 });
+    expect(console.table).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(1);
+    const original = h.fetchMock.getMockImplementation()!;
+    h.fetchMock.mockImplementation((input, init) => String(input).includes('/assignments?')
+      ? Promise.resolve(h.response(h.rows().map(item => ({ ...item, locked_for_user: stillLocked })), String(input))) : original(input, init));
+    await vi.advanceTimersByTimeAsync(999);
+    expect(h.assignments()).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(h.courses()).toHaveLength(2);
+    expect(h.assignments()).toHaveLength(2);
+    expect(getCurrentUser).toHaveBeenCalledTimes(3);
+    expect(h.summary()).toMatchObject({ count: 1, displayedCount: stillLocked ? 0 : 1 });
+    expect(console.table).toHaveBeenCalledTimes(stillLocked ? 0 : 1);
+    if (!stillLocked) expect(vi.mocked(console.table).mock.calls[0]![0]).toEqual([expect.objectContaining({
+      title: 'Fixture 0', lockedForUser: '아니오', officialState: 'incomplete',
+    })]);
+    expect(h.warn).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(h.assignments()).toHaveLength(2);
+    expect(reportPendingVideos).toHaveBeenCalledOnce();
+    expect(h.fetchMock.mock.calls.filter(call => String(call[0]).includes('/terms?'))).toHaveLength(1);
   });
 
   it('waits past the timer limit without requesting before the actual start', async () => {

@@ -202,7 +202,7 @@ export async function reportAssignments(courses: readonly Course[], user: Curren
       if (at <= now) return true;
       nextUnlockAt = nextUnlockAt === null ? at : Math.min(nextUnlockAt, at);
       return false;
-    });
+    }).filter(item => item.lockedForUser !== true);
     summary.displayedCount = items.length;
     if (summary.failedCourses || summary.invalidItems) {
       console.warn('[ssu-lms-helper]', 'ASSIGNMENTS', summary.succeededCourses ? 'PARTIAL' : 'FAILED', summary);
