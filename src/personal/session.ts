@@ -4,6 +4,7 @@ import { executePersonal } from './remote';
 import type { CurrentUser } from '../lms/current-user';
 export function startPersonalSession(user: CurrentUser, signal: AbortSignal, publish: (view: PersonalView) => void) {
   let syncing = false;
+  let syncAgain = false;
   let lastSync = 0;
   let lastView: PersonalView | undefined;
   let retryTimer: ReturnType<typeof setTimeout> | undefined;
@@ -11,7 +12,7 @@ export function startPersonalSession(user: CurrentUser, signal: AbortSignal, pub
   const send = async (type: 'PERSONAL_READ' | 'PERSONAL_SYNC' | 'PERSONAL_SET', record?: PersonalRecord) => {
     const reply = await browser.runtime.sendMessage({ type, user, ...(record ? { record } : {}) });
     if (!reply?.ok) throw new Error('LOCAL_STORAGE_FAILED');
-    if (!signal.aborted) {
+    if (!signal.aborted && (reply.data.revision ?? 0) >= (lastView?.revision ?? 0)) {
       // A cached authentication failure must not abort the new authenticated session before rechecking it.
       lastView = type === 'PERSONAL_READ' && reply.data.status === 'auth' ? { ...reply.data, status: 'local' } : reply.data;
       publish(lastView!);
@@ -19,13 +20,15 @@ export function startPersonalSession(user: CurrentUser, signal: AbortSignal, pub
     return reply.data as PersonalView;
   };
   const sync = async () => {
-    if (signal.aborted || syncing) return;
+    if (signal.aborted) return;
+    if (syncing) { syncAgain = true; return; }
     syncing = true; lastSync = Date.now();
     clearTimeout(retryTimer);
     try { await send('PERSONAL_SYNC'); }
     catch { if (!signal.aborted && lastView) { lastView = { ...lastView, status: 'failed' }; publish(lastView); } }
     finally {
       syncing = false;
+      if (syncAgain && !signal.aborted) { syncAgain = false; void sync(); return; }
       if (!signal.aborted && lastView?.status === 'failed' && lastView.pending) {
         const delay = [5_000, 30_000, 120_000, 600_000][Math.min(retryAttempt++, 3)]!;
         retryTimer = setTimeout(() => { if (!document.hidden) void sync(); }, delay);

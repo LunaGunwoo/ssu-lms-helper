@@ -8,13 +8,80 @@ const user = { id: '42', loginId: 'fixture' };
 const snapshot = { key: 'assignment:1:2', courseId: '1', termId: '10', courseName: 'Fixture course', title: 'Fixture task', type: '과제' as const, due: { kind: 'none' as const } };
 const record = (value: 'none' | 'handled' = 'handled'): PersonalRecord => ({ schemaVersion: 1, value, mutationId: crypto.randomUUID(), updatedAt: new Date().toISOString(), snapshot });
 beforeEach(() => { vi.stubGlobal('indexedDB', new IDBFactory()); });
+function deferred<T>() { let resolve!: (value: T) => void; const promise = new Promise<T>(done => { resolve = done; }); return { promise, resolve }; }
+async function promptly<T>(promise: Promise<T>) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try { return await Promise.race([promise, new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('Local operation waited for network')), 1_000); })]); }
+  finally { clearTimeout(timer); }
+}
+it('accepts local writes and reads while GET is held and serializes only remote syncs', async () => {
+  const worker = new PersonalWorker(); const gate = deferred<PersonalRecord[]>(), entered = deferred<void>();
+  let active = 0, maxActive = 0, first = true;
+  const remote = async (_user: unknown, r: PersonalRecord | null) => {
+    active++; maxActive = Math.max(maxActive, active);
+    try { if (!r && first) { first = false; entered.resolve(); return await gate.promise; } return r ? [r] : []; }
+    finally { active--; }
+  };
+  await worker.handle({ type: 'PERSONAL_SET', user, record: record() }, remote);
+  const syncing = worker.handle({ type: 'PERSONAL_SYNC', user }, remote);
+  await entered.promise;
+  const queuedSync = worker.handle({ type: 'PERSONAL_SYNC', user }, remote);
+  const latest = record('none');
+  try {
+    const second = await promptly(worker.handle({ type: 'PERSONAL_SET', user, record: latest }, remote));
+    const third = await promptly(worker.handle({ type: 'PERSONAL_SET', user, record: { ...record(), snapshot: { ...snapshot, key: 'assignment:1:3' } } }, remote));
+    const read = await promptly(worker.handle({ type: 'PERSONAL_READ', user }, remote));
+    expect(read.records).toHaveLength(2);
+    expect(read.records.find(r => r.snapshot.key === snapshot.key)).toEqual(latest);
+    expect(second.revision).toBeGreaterThan(0); expect(third.revision).toBeGreaterThan(second.revision!);
+    expect(read.revision).toBe(third.revision);
+  } finally { gate.resolve([]); }
+  await syncing; await queuedSync;
+  expect(maxActive).toBe(1);
+});
+it('does not resurrect superseded sending work when an old PUT fails', async () => {
+  const worker = new PersonalWorker(); const entered = deferred<void>(), gate = deferred<void>();
+  let first = true;
+  const remote = async (_user: unknown, r: PersonalRecord | null) => {
+    if (!r) return [];
+    if (first) { first = false; entered.resolve(); await gate.promise; throw new Error('REQUEST_TIMEOUT'); }
+    return [r];
+  };
+  const old = record(); await worker.handle({ type: 'PERSONAL_SET', user, record: old }, remote);
+  const syncing = worker.handle({ type: 'PERSONAL_SYNC', user }, remote); await entered.promise;
+  const latest = record('none');
+  try { await promptly(worker.handle({ type: 'PERSONAL_SET', user, record: latest }, remote)); }
+  finally { gate.resolve(); }
+  await syncing;
+  const repo = new PersonalRepository(await openPersonalDb()); const account = await accountKey(user.id);
+  expect((await repo.jobs(account)).map(j => j.record)).toEqual([latest]);
+  expect((await repo.view(account)).records).toEqual([latest]);
+  expect(await worker.handle({ type: 'PERSONAL_SYNC', user }, remote)).toMatchObject({ status: 'saved', pending: 0, records: [latest] });
+});
+it('does not merge an old successful PUT over a newer local restore or acknowledge the newer job', async () => {
+  const worker = new PersonalWorker(); const entered = deferred<void>(), gate = deferred<void>();
+  let server: PersonalRecord[] = []; let held = false;
+  const remote = async (_user: unknown, r: PersonalRecord | null) => {
+    if (!r) return server;
+    if (!held) { held = true; entered.resolve(); await gate.promise; }
+    server = [r]; return server;
+  };
+  await worker.handle({ type: 'PERSONAL_SET', user, record: record() }, remote);
+  const syncing = worker.handle({ type: 'PERSONAL_SYNC', user }, remote); await entered.promise;
+  const latest = record('none');
+  try { await promptly(worker.handle({ type: 'PERSONAL_SET', user, record: latest }, remote)); }
+  finally { gate.resolve(); }
+  expect(await syncing).toMatchObject({ pending: 1, records: [latest] });
+  expect(await worker.handle({ type: 'PERSONAL_SYNC', user }, remote)).toMatchObject({ status: 'saved', pending: 0, records: [latest] });
+  expect(server).toEqual([latest]);
+});
 it('durably saves before remote I/O, resumes after worker restart, and isolates accounts', async () => {
   const worker = new PersonalWorker(); const remote = vi.fn(async () => [] as PersonalRecord[]);
   const r = record();
   expect(await worker.handle({ type: 'PERSONAL_SET', user, record: r }, remote)).toMatchObject({ pending: 1, records: [r] });
   expect(remote).not.toHaveBeenCalled();
   const restarted = new PersonalWorker();
-  expect(await restarted.handle({ type: 'PERSONAL_READ', user: { id: '43', loginId: 'other' } }, remote)).toMatchObject({ records: [], pending: 0 });
+  expect(await restarted.handle({ type: 'PERSONAL_READ', user: { id: '43', loginId: 'other' } }, remote)).toMatchObject({ records: [], pending: 0, revision: 0 });
   expect(await restarted.handle({ type: 'PERSONAL_SYNC', user }, remote)).toMatchObject({ status: 'saved', pending: 0, records: [r] });
   expect(remote).toHaveBeenCalledTimes(2);
 });

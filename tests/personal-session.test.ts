@@ -3,7 +3,30 @@ import { afterEach, expect, it, vi } from 'vitest';
 const runtime = vi.hoisted(() => ({ id: 'fixture-extension', sendMessage: vi.fn(), onMessage: { addListener: vi.fn(), removeListener: vi.fn() } }));
 vi.mock('wxt/browser', () => ({ browser: { runtime } }));
 import { startPersonalSession } from '../src/personal/session';
+import type { PersonalRecord } from '../src/personal/model';
 afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); });
+it('ignores late lower revisions and schedules follow-up sync after local changes during a slow sync', async () => {
+  vi.useFakeTimers();
+  let finish!: (value: unknown) => void; let syncs = 0;
+  const latest: PersonalRecord = { schemaVersion: 1, value: 'handled', mutationId: crypto.randomUUID(), updatedAt: new Date().toISOString(), snapshot: { key: 'assignment:1:2', courseId: '1', termId: '10', courseName: 'Fixture', title: 'Fixture', type: '과제', due: { kind: 'none' } } };
+  runtime.sendMessage.mockReset().mockImplementation(async message => {
+    if (message.type === 'PERSONAL_READ') return { ok: true, data: { status: 'saved', pending: 0, records: [], revision: 0 } };
+    if (message.type === 'PERSONAL_SET') return { ok: true, data: { status: 'pending', pending: 1, records: [latest], revision: 2 } };
+    if (++syncs === 1) return new Promise(resolve => { finish = resolve; });
+    return { ok: true, data: { status: 'saved', pending: 0, records: [latest], revision: 3 } };
+  });
+  const publish = vi.fn(); const controller = new AbortController();
+  const session = startPersonalSession({ id: '42', loginId: 'fixture' }, controller.signal, publish);
+  await vi.advanceTimersByTimeAsync(0);
+  await session.set(latest);
+  expect(publish.mock.calls.at(-1)![0]).toMatchObject({ records: [latest], revision: 2 });
+  const calls = publish.mock.calls.length;
+  finish({ ok: true, data: { status: 'saved', pending: 0, records: [], revision: 1 } });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(syncs).toBe(2);
+  expect(publish.mock.calls.slice(calls).map(c => c[0].revision)).toEqual([3]);
+  controller.abort();
+});
 it('syncs on entry, pauses periodic requests while hidden and removes timers/listeners on abort', async () => {
   vi.useFakeTimers();
   const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);

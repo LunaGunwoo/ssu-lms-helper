@@ -22,17 +22,19 @@ export function TodoPanel({ state, refresh, change }: { state: PanelState; refre
   const [tab, setTab] = useState<'todo' | 'handled'>('todo');
   const tabId = useId();
   const [saving, setSaving] = useState<string | null>(null);
+  const savingRef = useRef(false);
   const [error, setError] = useState('');
   const lists = useMemo(() => personalRows(state), [state.assignments.rows, state.videos.rows, state.personal, state.termIds]);
   const rows = lists[tab];
   const toggle = async (row: TaskRow) => {
-    if (!change || saving) return;
+    if (!change || savingRef.current) return;
+    savingRef.current = true;
     setSaving(row.key); setError('');
     try {
       const snapshot = snapshotSchema.parse({ key: row.key, courseId: row.courseId, termId: row.termId, courseName: row.courseName, title: row.title, type: row.type, due: row.due });
       await change({ schemaVersion: 1, value: tab === 'todo' ? 'handled' : 'none', mutationId: crypto.randomUUID(), updatedAt: new Date().toISOString(), snapshot });
     } catch { setError('이 기기에 저장하지 못했습니다. 다시 시도해 주세요.'); }
-    finally { setSaving(null); }
+    finally { savingRef.current = false; setSaving(null); }
   };
   const listRef = useRef<HTMLDivElement>(null);
   const [canScrollUp, setCanScrollUp] = useState(false);

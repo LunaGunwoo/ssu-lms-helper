@@ -18,6 +18,8 @@ button:disabled { opacity: .6; cursor: wait; }
 .tabs button { border: 0; border-bottom: 2px solid transparent; background: none; padding: 3px 0; color: #68738c; cursor: pointer; }
 .tabs button[aria-selected="true"] { color: #18213b; border-color: #077b95; }
 .save-state { display: inline-flex; color: #68738c; }
+.save-state .lucide-cloud-check { color: #15803d; }
+.save-state .lucide-cloud-upload { color: #a16207; }
 .task-main { display: flex; align-items: center; gap: 6px; }
 .task-main input { flex-shrink: 0; margin: 0; accent-color: #077b95; }
 .task-main .task-link { flex: 1; }

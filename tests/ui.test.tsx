@@ -110,6 +110,28 @@ it('checks into the handled tab and restores using the keyboard-accessible check
   expect(latest.assignments.rows).toEqual([original]);
   await act(async () => root.unmount());
 });
+it.each(['todo', 'handled'] as const)('locks all checkboxes only until local save succeeds or fails in %s', async tab => {
+  const host = document.createElement('div'); const root = createRoot(host);
+  const rows = [row, { ...row, key: 'assignment:1:3', title: 'Second fixture' }].map(r => ({ ...r, courseId: '1', termId: '10' }));
+  const latest: PanelState = { ...state, assignments: { ...state.assignments, rows }, videos: emptySection('confirmed'), personal: { records: tab === 'handled' ? rows.map(r => ({ schemaVersion: 1, value: 'handled', mutationId: crypto.randomUUID(), updatedAt: new Date().toISOString(), snapshot: { key: r.key, courseId: r.courseId, termId: r.termId, courseName: r.courseName, title: r.title, type: r.type, due: r.due } })) : [], pending: 0, status: 'saved' } };
+  let finish!: () => void; let fail!: (error: Error) => void;
+  const change = vi.fn(() => new Promise<void>((resolve, reject) => { finish = resolve; fail = reject; }));
+  await act(async () => root.render(<TodoPanel state={latest} refresh={() => {}} change={change} />));
+  if (tab === 'handled') await act(async () => (host.querySelectorAll('[role="tab"]')[1] as HTMLButtonElement).click());
+  const inputs = () => [...host.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')];
+  await act(async () => { inputs()[0]!.click(); inputs()[1]!.click(); });
+  expect(change).toHaveBeenCalledTimes(1);
+  expect(inputs().every(input => input.disabled)).toBe(true);
+  await act(async () => fail(new Error('LOCAL_STORAGE_FAILED')));
+  expect(inputs()).toHaveLength(2); expect(inputs().every(input => !input.disabled)).toBe(true);
+  expect(host.querySelector('[role="alert"]')?.textContent).toContain('저장하지 못했습니다');
+  await act(async () => inputs()[1]!.click());
+  expect(inputs().every(input => input.disabled)).toBe(true);
+  await act(async () => finish());
+  expect(inputs().every(input => !input.disabled)).toBe(true);
+  expect(change).toHaveBeenCalledTimes(2);
+  await act(async () => root.unmount());
+});
 it('sorts both kinds with none and unknown last, and uses exact time at the deadline boundary', () => {
   const none = { ...row, key: 'none', due: { kind: 'none' as const } };
   const unknown = { ...row, key: 'unknown', due: { kind: 'unknown' as const, reason: 'missing' as const } };
