@@ -8,7 +8,7 @@ const termsSchema = z.object({
 }).transform(data => data.enrollment_terms);
 export type Term = z.infer<typeof termsSchema>[number];
 export type TermScope = {
-  status: 'CONFIRMED' | 'NONE' | 'PENDING' | 'UNAVAILABLE' | 'INVALID';
+  status: 'CONFIRMED' | 'NONE' | 'PENDING' | 'UNAVAILABLE' | 'INVALID' | 'FAILED';
   ids: string[];
 };
 
@@ -41,6 +41,7 @@ export async function reportTermScope(
       onChange?.({ status, ids: status === 'CONFIRMED' ? selection.ids : [] });
     }, signal);
   } catch (error) {
+    if (!signal.aborted) onChange?.({ status: 'FAILED', ids: [] });
     if (!signal.aborted) console.warn('[ssu-lms-helper]', 'TERM_SCOPE',
       error instanceof LmsRequestError ? error.code : 'REQUEST_FAILED');
   }

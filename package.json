@@ -1,6 +1,6 @@
 {
   "name": "ssu-lms-helper",
-  "version": "0.0.13",
+  "version": "0.1.0",
   "private": true,
   "type": "module",
   "license": "MIT",
@@ -17,9 +17,15 @@
     "build": "wxt build -b chrome"
   },
   "dependencies": {
+    "lucide-react": "1.66.0",
+    "react": "19.3.0",
+    "react-dom": "19.3.0",
     "zod": "4.6.6"
   },
   "devDependencies": {
+    "@types/react": "19.3.0",
+    "@types/react-dom": "19.3.0",
+    "@wxt-dev/module-react": "1.2.2",
     "happy-dom": "21.0.4",
     "typescript": "5.9.3",
     "vite": "8.3.3",

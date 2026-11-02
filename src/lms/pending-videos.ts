@@ -1,3 +1,4 @@
+import type { CollectionReport } from './report';
 import { z } from 'zod';
 import { getLearningXJson, lmsIdSchema, LmsRequestError } from './client';
 import { getCurrentUser, type CurrentUser } from './current-user';
@@ -67,7 +68,7 @@ export async function getPendingVideos(termIds: readonly string[], courses: read
 }
 
 // The return value gates subsequent collectors; an isolated request failure can still continue.
-export async function reportPendingVideos(termIds: readonly string[], courses: readonly Course[], user: CurrentUser, signal: AbortSignal): Promise<boolean> {
+export async function reportPendingVideos(termIds: readonly string[], courses: readonly Course[], user: CurrentUser, signal: AbortSignal, onResult?: (report: CollectionReport<PendingVideo>) => void): Promise<boolean> {
   if (signal.aborted) return false;
   let result: PendingVideoResult | undefined;
   let failure: LmsRequestError['code'] = 'REQUEST_FAILED';
@@ -82,8 +83,10 @@ export async function reportPendingVideos(termIds: readonly string[], courses: r
     if (signal.aborted) return false;
     if (current.id !== user.id || current.loginId !== user.loginId) {
       console.warn('[ssu-lms-helper]', 'PENDING_VIDEOS', 'ACCOUNT_CHANGED');
+      onResult?.({ status: 'failed', items: [], checkedAt: Date.now(), fatal: true });
       return false;
     }
+    onResult?.({ items: result?.items ?? [], status: !result ? 'failed' : result.invalidItems ? 'partial' : 'confirmed', checkedAt: Date.now() });
     if (!result) {
       console.warn('[ssu-lms-helper]', 'PENDING_VIDEOS', failure);
     } else {
@@ -110,6 +113,7 @@ export async function reportPendingVideos(termIds: readonly string[], courses: r
     return true;
   } catch (error) {
     if (!signal.aborted) console.warn('[ssu-lms-helper]', 'PENDING_VIDEOS', error instanceof LmsRequestError ? error.code : 'REQUEST_FAILED');
+    if (!signal.aborted) onResult?.({ status: 'failed', items: [], checkedAt: Date.now(), fatal: true });
     return false;
   }
 }

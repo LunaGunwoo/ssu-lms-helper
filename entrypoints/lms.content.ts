@@ -1,3 +1,5 @@
+import { createPanel } from '../src/ui/panel';
+import { emptySection, assignmentSection, videoSection, type PanelState } from '../src/ui/model';
 import { defineContentScript } from 'wxt/utils/define-content-script';
 import { isDashboard, waitForDashboard } from '../src/dashboard';
 import { isCanvasUrl, PAGE_MATCHES } from '../src/messaging/ready';
@@ -15,10 +17,20 @@ export default defineContentScript({
   allFrames: true,
   runAt: 'document_idle',
   world: 'ISOLATED',
+  cssInjectionMode: 'ui',
   main(ctx) {
     if (!isCanvasUrl(location.href) || ctx.isInvalid) return;
 
     let initialized = false;
+    let mountGeneration = 0;
+    let panelPromise: ReturnType<typeof createPanel> | undefined;
+    let session: AbortController | undefined;
+    let panel: Awaited<ReturnType<typeof createPanel>> | undefined;
+    let state: PanelState = { busy: false, message: '', assignments: emptySection(), videos: emptySection() };
+    const paint = () => panel?.update(state);
+    const reset = (message: string, busy = false) => { state = { busy, message, assignments: emptySection(busy ? 'loading' : 'idle'), videos: emptySection(busy ? 'loading' : 'idle') }; paint(); };
+    const failAll = () => { stopCollection(); session?.abort(); reset('사용자 정보를 확인하지 못했습니다. 새로고침으로 다시 확인해 주세요.'); };
+
     let stopDetection = () => {};
     let courseController: AbortController | undefined;
     let unlockTimer: ReturnType<typeof setTimeout> | undefined;
@@ -27,10 +39,17 @@ export default defineContentScript({
       unlockTimer = undefined;
       courseController?.abort();
     };
-    ctx.signal.addEventListener('abort', stopCollection, { once: true });
+    ctx.signal.addEventListener('abort', () => { stopCollection(); session?.abort(); panel?.remove(); }, { once: true });
     const onTermScope = (scope: TermScope, user: CurrentUser, automatic = false) => {
       stopCollection();
-      if (ctx.isInvalid || scope.status !== 'CONFIRMED') return;
+      if (ctx.isInvalid) return;
+      if (scope.status !== 'CONFIRMED') {
+        reset(scope.status === 'NONE' ? 'LMS에서 학기를 선택해 주세요.' : scope.status === 'PENDING' ? '학기 선택 정보를 기다리고 있습니다.' : '학기 정보를 확인하지 못했습니다. 새로고침으로 다시 시도해 주세요.');
+        return;
+      }
+      if (!automatic) reset('선택한 학기의 목록을 조회하고 있습니다.', true);
+      else { state = { ...state, busy: true, message: '', assignments: emptySection('loading') }; paint(); }
+
       courseController = new AbortController();
       const signal = courseController.signal;
       const isCurrentScope = () => {
@@ -45,17 +64,29 @@ export default defineContentScript({
           if (!isCurrentScope()) return;
           if (current.id !== user.id || current.loginId !== user.loginId) {
             console.warn('[ssu-lms-helper]', 'ASSIGNMENTS', 'ACCOUNT_CHANGED');
+            failAll();
             return;
           }
         }
         const courses = await reportCourses(scope.ids, signal);
-        if (!courses || signal.aborted) return;
+        if (signal.aborted) return;
+        if (!courses) { reset('과목을 조회하지 못했습니다. 새로고침으로 다시 시도해 주세요.'); return; }
         if (!automatic) {
-          const canContinue = await reportPendingVideos(scope.ids, courses, user, signal);
+          const canContinue = await reportPendingVideos(scope.ids, courses, user, signal, result => {
+            if (!isCurrentScope()) return;
+            if (result.fatal) { failAll(); return; }
+            state = { ...state, videos: videoSection(result) }; paint();
+          });
           if (!canContinue || signal.aborted) return;
         }
-        const nextUnlockAt = await reportAssignments(courses, user, signal);
-        if (nextUnlockAt === null || !isCurrentScope()) return;
+        const nextUnlockAt = await reportAssignments(courses, user, signal, result => {
+          if (!isCurrentScope()) return;
+          if (result.fatal) { failAll(); return; }
+          state = { ...state, assignments: assignmentSection(result) }; paint();
+        });
+        if (!isCurrentScope()) return;
+        state = { ...state, busy: false, message: '' }; paint();
+        if (nextUnlockAt === null) return;
         const schedule = () => {
           if (!isCurrentScope()) return;
           unlockTimer = setTimeout(() => {
@@ -70,7 +101,19 @@ export default defineContentScript({
       void collect().catch(error => {
         if (!signal.aborted) console.warn('[ssu-lms-helper]', 'ASSIGNMENTS',
           error instanceof LmsRequestError ? error.code : 'REQUEST_FAILED');
+        if (isCurrentScope()) failAll();
       });
+    };
+    const startSession = () => {
+      if (ctx.isInvalid || !isDashboard(document)) return;
+      stopCollection(); session?.abort(); session = new AbortController();
+      const signal = session.signal;
+      reset('학습 정보를 조회하고 있습니다.', true);
+      void reportCurrentUser(signal).then(user => {
+        if (signal.aborted) return;
+        if (!user) { reset('사용자 정보를 확인하지 못했습니다. 새로고침으로 다시 시도해 주세요.'); return; }
+        return reportTermScope(user, document, signal, scope => { if (!signal.aborted) onTermScope(scope, user); });
+      }).catch(() => { if (!signal.aborted) failAll(); });
     };
     const detect = () => {
       if (initialized || ctx.isInvalid) return;
@@ -78,11 +121,27 @@ export default defineContentScript({
       stopDetection = waitForDashboard(document, () => {
         initialized = true;
         void reportReady();
-        void reportCurrentUser(ctx.signal).then(user => {
-          if (user && !ctx.isInvalid) return reportTermScope(user, document, ctx.signal, scope => onTermScope(scope, user));
-        });
+        const generation = ++mountGeneration;
+        void (async () => {
+          panel = await (panelPromise ??= createPanel(ctx, () => { if (!state.busy) startSession(); }));
+          if (generation !== mountGeneration || ctx.isInvalid || !isDashboard(document)) return;
+          panel.mount(); startSession();
+        })().catch(() => { initialized = false; console.warn('[ssu-lms-helper]', 'UI_UNAVAILABLE'); });
       }, ctx.signal);
     };
+    let main: Element | null = document.querySelector('.xn-main-section');
+    const observer = new MutationObserver(() => {
+      const current = document.querySelector('.xn-main-section');
+      if (initialized && !isDashboard(document)) {
+        initialized = false; stopCollection(); session?.abort(); panel?.remove();
+      } else if (initialized && (current !== main || !panel?.connected()) && panel) {
+        panel.remove(); panel.mount(); paint();
+      }
+      main = current;
+      if (!initialized && isDashboard(document)) detect();
+    });
+    observer.observe(document, { childList: true, subtree: true });
+    ctx.signal.addEventListener('abort', () => { observer.disconnect(); stopDetection(); }, { once: true });
     ctx.addEventListener(window, 'wxt:locationchange', detect);
     detect();
   },

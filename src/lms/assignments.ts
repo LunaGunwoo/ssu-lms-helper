@@ -1,3 +1,4 @@
+import type { CollectionReport } from './report';
 import { z } from 'zod';
 import { canvasPageUrl, getJsonPage, lmsIdSchema, LmsRequestError, nextCanvasPage } from './client';
 import { getCurrentUser, type CurrentUser } from './current-user';
@@ -40,6 +41,7 @@ const assignmentSchema = z.object({
   submissionTypes: item.submission_types, submission: item.submission,
 }));
 export type Assignment = z.infer<typeof assignmentSchema>;
+export type AssignmentDisplay = Assignment & { courseName: string; officialState: AssignmentState };
 export type AssignmentState = 'excused' | 'resubmit_required' | 'submitted' | 'review_required' | 'incomplete' | 'unknown';
 export type AssignmentResult = {
   items: Assignment[];
@@ -111,7 +113,7 @@ export async function getAssignments(courseId: string, signal: AbortSignal): Pro
 }
 
 // Return the next hidden unlock time so the page can schedule a fresh collection.
-export async function reportAssignments(courses: readonly Course[], user: CurrentUser, signal: AbortSignal): Promise<number | null> {
+export async function reportAssignments(courses: readonly Course[], user: CurrentUser, signal: AbortSignal, onResult?: (report: CollectionReport<AssignmentDisplay>) => void): Promise<number | null> {
   if (signal.aborted) return null;
   const controller = new AbortController();
   const abort = () => controller.abort();
@@ -184,12 +186,14 @@ export async function reportAssignments(courses: readonly Course[], user: Curren
     signal.throwIfAborted();
     if (stopCode) {
       console.warn('[ssu-lms-helper]', 'ASSIGNMENTS', stopCode);
+      onResult?.({ status: 'failed', items: [], checkedAt: Date.now(), fatal: true });
       return null;
     }
     const current = await getCurrentUser(controller.signal);
     if (signal.aborted) return null;
     if (current.id !== user.id || current.loginId !== user.loginId) {
       console.warn('[ssu-lms-helper]', 'ASSIGNMENTS', 'ACCOUNT_CHANGED');
+      onResult?.({ status: 'failed', items: [], checkedAt: Date.now(), fatal: true });
       return null;
     }
     const now = Date.now();
@@ -204,6 +208,7 @@ export async function reportAssignments(courses: readonly Course[], user: Curren
       return false;
     }).filter(item => item.lockedForUser !== true);
     summary.displayedCount = items.length;
+    onResult?.({ items, checkedAt: now, status: summary.failedCourses && !summary.succeededCourses ? 'failed' : summary.failedCourses || summary.invalidItems || summary.restrictedCourses || summary.accessCheck === 'UNAVAILABLE' ? 'partial' : 'confirmed' });
     if (summary.failedCourses || summary.invalidItems) {
       console.warn('[ssu-lms-helper]', 'ASSIGNMENTS', summary.succeededCourses ? 'PARTIAL' : 'FAILED', summary);
     } else {
@@ -238,6 +243,7 @@ export async function reportAssignments(courses: readonly Course[], user: Curren
   } catch (error) {
     if (!signal.aborted) console.warn('[ssu-lms-helper]', 'ASSIGNMENTS',
       error instanceof LmsRequestError ? error.code : 'REQUEST_FAILED');
+    if (!signal.aborted) onResult?.({ status: 'failed', items: [], checkedAt: Date.now(), fatal: true });
   } finally {
     controller.abort();
     signal.removeEventListener('abort', abort);

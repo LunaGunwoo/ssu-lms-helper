@@ -1,3 +1,5 @@
+import { createPanel } from '../src/ui/panel';
+vi.mock('../src/ui/panel', () => ({ createPanel: vi.fn(async () => ({ mount: vi.fn(), remove: vi.fn(), update: vi.fn(), connected: () => true })) }));
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ContentScriptContext } from 'wxt/utils/content-script-context';
@@ -52,6 +54,20 @@ function startPage() {
   } as unknown as ContentScriptContext;
   page.main(ctx);
 }
+
+it('does not mount or collect after a delayed UI creation is invalidated', async () => {
+  const ui = { mount: vi.fn(), remove: vi.fn(), update: vi.fn(), connected: () => true };
+  let resolve!: (value: typeof ui) => void;
+  vi.mocked(createPanel).mockImplementationOnce(() => new Promise(done => { resolve = done; }));
+  document.body.innerHTML = dashboard;
+  startPage();
+  await vi.advanceTimersByTimeAsync(0);
+  controller.abort();
+  resolve(ui);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(ui.mount).not.toHaveBeenCalled();
+  expect(reportCurrentUser).not.toHaveBeenCalled();
+});
 
 describe('common dashboard DOM', () => {
   it('recognizes a header outside main without requiring a selected term', () => {
@@ -163,8 +179,8 @@ describe('shared page entrypoint', () => {
     document.body.innerHTML = dashboard;
     await vi.advanceTimersByTimeAsync(0);
     expect(reportReady).toHaveBeenCalledExactlyOnceWith();
-    expect(reportCurrentUser).toHaveBeenCalledExactlyOnceWith(controller.signal);
-    expect(reportTermScope).toHaveBeenCalledExactlyOnceWith({ id: '42', loginId: 'fixture-login' }, document, controller.signal, expect.any(Function));
+    expect(reportCurrentUser).toHaveBeenCalledExactlyOnceWith(expect.any(AbortSignal));
+    expect(reportTermScope).toHaveBeenCalledExactlyOnceWith({ id: '42', loginId: 'fixture-login' }, document, expect.any(AbortSignal), expect.any(Function));
   });
 
   it('collects the latest confirmed terms and cancels obsolete requests across selection and context changes', async () => {
@@ -449,7 +465,7 @@ describe('shared page entrypoint', () => {
     document.body.innerHTML = dashboard;
     await vi.advanceTimersByTimeAsync(0);
     expect(reportReady).toHaveBeenCalledExactlyOnceWith();
-    expect(reportCurrentUser).toHaveBeenCalledExactlyOnceWith(controller.signal);
+    expect(reportCurrentUser).toHaveBeenCalledExactlyOnceWith(expect.any(AbortSignal));
     expect(vi.getTimerCount()).toBe(0);
   });
 
@@ -461,7 +477,7 @@ describe('shared page entrypoint', () => {
     document.body.innerHTML = dashboard;
     await vi.advanceTimersByTimeAsync(0);
     expect(reportReady).toHaveBeenCalledExactlyOnceWith();
-    expect(reportCurrentUser).toHaveBeenCalledExactlyOnceWith(controller.signal);
+    expect(reportCurrentUser).toHaveBeenCalledExactlyOnceWith(expect.any(AbortSignal));
   });
 
   it('does not initialize on DOM or navigation changes after invalidation', async () => {
@@ -549,6 +565,33 @@ describe('assignment unlock refresh', () => {
     expect(console.table).toHaveBeenCalledTimes(2);
     expect(console.table).toHaveBeenLastCalledWith([expect.objectContaining({ dueState: 'overdue' })]);
     expect(h.warn).not.toHaveBeenCalled();
+  });
+
+  it('publishes confirmed rows and refreshes once without duplicating term observers', async () => {
+    const h = await setup([now]);
+    const ui = await vi.mocked(createPanel).mock.results.at(-1)!.value;
+    expect(ui.update).toHaveBeenLastCalledWith(expect.objectContaining({ busy: false, assignments: expect.objectContaining({ status: 'confirmed', rows: expect.arrayContaining([expect.objectContaining({ type: '과제' })]) }) }));
+    const terms = await vi.importActual<typeof import('../src/lms/terms')>('../src/lms/terms');
+    vi.mocked(reportTermScope).mockImplementationOnce(terms.reportTermScope);
+    const refresh = vi.mocked(createPanel).mock.calls.at(-1)![1];
+    refresh(); refresh();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.assignments()).toHaveLength(2);
+    h.render('20');
+    await vi.advanceTimersByTimeAsync(300);
+    expect(h.assignments()).toHaveLength(3);
+    expect(ui.update).toHaveBeenLastCalledWith(expect.objectContaining({ busy: false }));
+  });
+
+  it('remounts the panel after an atomic container replacement without duplicating collection', async () => {
+    const h = await setup([now]);
+    const ui = await vi.mocked(createPanel).mock.results.at(-1)!.value;
+    const main = document.querySelector('.xn-main-section')!;
+    main.replaceWith(main.cloneNode(true));
+    await vi.advanceTimersByTimeAsync(300);
+    expect(ui.mount).toHaveBeenCalledTimes(2);
+    expect(h.assignments()).toHaveLength(1);
+    expect(vi.mocked(createPanel)).toHaveBeenCalledOnce();
   });
 
   it('refreshes simultaneous starts once, then schedules the next start without repeating videos or terms', async () => {
