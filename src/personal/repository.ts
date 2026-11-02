@@ -1,0 +1,76 @@
+import type { PersonalRecord, PersonalView } from './model';
+
+type Entity = { account: string; key: string; record: PersonalRecord };
+export type Job = Entity & { stage: 'pending' | 'sending' | 'uncertain'; sequence: number };
+export function openPersonalDb(): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    const request = indexedDB.open('ssu-lms-todo', 1);
+    request.onupgradeneeded = () => {
+      for (const name of ['accounts', 'personalEntities', 'outbox', 'syncMeta']) request.result.createObjectStore(name);
+    };
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(new Error('LOCAL_STORAGE_FAILED'));
+    request.onblocked = () => reject(new Error('LOCAL_STORAGE_BLOCKED'));
+  });
+}
+const result = <T>(request: IDBRequest<T>) => new Promise<T>((resolve, reject) => { request.onsuccess = () => resolve(request.result); request.onerror = () => reject(new Error('LOCAL_STORAGE_FAILED')); });
+export class PersonalRepository {
+  constructor(private db: IDBDatabase) {}
+  private async write(stores: string[], run: (tx: IDBTransaction) => void) {
+    await new Promise<void>((resolve, reject) => {
+      const tx = this.db.transaction(stores, 'readwrite');
+      tx.oncomplete = () => resolve(); tx.onerror = tx.onabort = () => reject(new Error('LOCAL_STORAGE_FAILED'));
+      try { run(tx); } catch { tx.abort(); }
+    });
+  }
+  async jobs(account: string) {
+    return (await result(this.db.transaction('outbox').objectStore('outbox').getAll()) as Job[]).filter(x => x.account === account).sort((a, b) => a.sequence - b.sequence);
+  }
+  async view(account: string): Promise<PersonalView> {
+    const tx = this.db.transaction(['personalEntities', 'outbox', 'syncMeta']);
+    const [entities, jobs, meta] = await Promise.all([
+      result(tx.objectStore('personalEntities').getAll()) as Promise<Entity[]>,
+      result(tx.objectStore('outbox').getAll()) as Promise<Job[]>,
+      result(tx.objectStore('syncMeta').get(account)) as Promise<{ status: PersonalView['status']; checkedAt?: number } | undefined>,
+    ]);
+    const pending = jobs.filter(x => x.account === account).length;
+    return { records: entities.filter(x => x.account === account).map(x => x.record), pending, status: pending ? meta?.status === 'auth' || meta?.status === 'failed' || meta?.status === 'uncertain' ? meta.status : 'pending' : meta?.status ?? 'local', ...(meta?.checkedAt === undefined ? {} : { checkedAt: meta.checkedAt }) };
+  }
+  async set(account: string, record: PersonalRecord) {
+    const key = record.snapshot.key;
+    await this.write(['personalEntities', 'outbox', 'accounts'], tx => {
+      const previous = tx.objectStore('accounts').get([account, record.mutationId]);
+      previous.onsuccess = () => {
+        if (previous.result) return;
+        const counter = tx.objectStore('accounts').get(account);
+        counter.onsuccess = () => {
+          const sequence = (counter.result?.sequence ?? 0) + 1;
+          const jobs = tx.objectStore('outbox').getAll();
+          jobs.onsuccess = () => {
+            for (const job of jobs.result as Job[]) if (job.account === account && job.key === key) tx.objectStore('outbox').delete([account, job.record.mutationId]);
+            tx.objectStore('accounts').put(true, [account, record.mutationId]);
+            tx.objectStore('accounts').put({ sequence, checkedAt: Date.now() }, account);
+            tx.objectStore('personalEntities').put({ account, key, record }, [account, key]);
+            tx.objectStore('outbox').put({ account, key, record, stage: 'pending', sequence }, [account, record.mutationId]);
+          };
+        };
+      };
+    });
+  }
+  async stage(job: Job, stage: Job['stage']) {
+    await this.write(['outbox'], tx => tx.objectStore('outbox').put({ ...job, stage }, [job.account, job.record.mutationId]));
+  }
+  async acknowledge(job: Job) {
+    await this.write(['outbox'], tx => tx.objectStore('outbox').delete([job.account, job.record.mutationId]));
+  }
+  async merge(account: string, records: PersonalRecord[]) {
+    const pending = new Set((await this.jobs(account)).map(x => x.key));
+    await this.write(['personalEntities', 'syncMeta'], tx => {
+      for (const record of records) if (!pending.has(record.snapshot.key)) tx.objectStore('personalEntities').put({ account, key: record.snapshot.key, record }, [account, record.snapshot.key]);
+      tx.objectStore('syncMeta').put({ status: 'saved', checkedAt: Date.now() }, account);
+    });
+  }
+  async status(account: string, status: PersonalView['status']) {
+    await this.write(['syncMeta'], tx => tx.objectStore('syncMeta').put({ status }, account));
+  }
+}

@@ -95,6 +95,21 @@ it('keeps partial data and distinguishes failed lists from confirmed emptiness',
   expect(host.textContent).toContain('표시할 과제·동영상이 없습니다');
   await act(async () => root.unmount());
 });
+it('checks into the handled tab and restores using the keyboard-accessible checkbox without changing source rows', async () => {
+  const host = document.createElement('div'); const root = createRoot(host);
+  const original = { ...row, courseId: '1', termId: '10' };
+  let latest: PanelState = { ...state, assignments: { ...state.assignments, rows: [original] }, videos: emptySection('confirmed'), personal: { records: [], pending: 0, status: 'saved' }, termIds: ['10'] };
+  const change = vi.fn(async record => { latest = { ...latest, personal: { records: [record], pending: 1, status: 'pending' } }; root.render(<TodoPanel state={latest} refresh={() => {}} change={change} />); });
+  await act(async () => root.render(<TodoPanel state={latest} refresh={() => {}} change={change} />));
+  await act(async () => (host.querySelector('input') as HTMLInputElement).click());
+  expect(host.querySelectorAll('tbody tr')).toHaveLength(0);
+  await act(async () => (host.querySelectorAll('[role="tab"]')[1] as HTMLButtonElement).click());
+  expect((host.querySelector('input') as HTMLInputElement).checked).toBe(true);
+  await act(async () => (host.querySelector('input') as HTMLInputElement).click());
+  expect(change.mock.calls.map(call => call[0].value)).toEqual(['handled', 'none']);
+  expect(latest.assignments.rows).toEqual([original]);
+  await act(async () => root.unmount());
+});
 it('sorts both kinds with none and unknown last, and uses exact time at the deadline boundary', () => {
   const none = { ...row, key: 'none', due: { kind: 'none' as const } };
   const unknown = { ...row, key: 'unknown', due: { kind: 'unknown' as const, reason: 'missing' as const } };

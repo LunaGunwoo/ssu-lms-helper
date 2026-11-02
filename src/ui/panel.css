@@ -14,6 +14,13 @@ button:disabled { opacity: .6; cursor: wait; }
 :focus-visible { outline: 2px solid #1d84c6; outline-offset: 2px; }
 .summary { display: flex; flex: 1; flex-wrap: wrap; gap: 4px 10px; color: #606981; font-size: 11px; }
 .summary span { white-space: nowrap; }
+.tabs { display: flex; gap: 12px; margin: 4px 0 8px; }
+.tabs button { border: 0; border-bottom: 2px solid transparent; background: none; padding: 3px 0; color: #68738c; cursor: pointer; }
+.tabs button[aria-selected="true"] { color: #18213b; border-color: #077b95; }
+.save-state { display: inline-flex; color: #68738c; }
+.task-main { display: flex; align-items: center; gap: 6px; }
+.task-main input { flex-shrink: 0; margin: 0; accent-color: #077b95; }
+.task-main .task-link { flex: 1; }
 .notice { background: #fff8e8; color: #77531d; border-radius: 6px; padding: 8px; margin: 6px 0; }
 .task-list-frame { position: relative; }
 .task-list-frame::before, .task-list-frame::after { position: absolute; z-index: 2; right: 16px; left: 0; height: 24px; pointer-events: none; }

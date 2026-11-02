@@ -52,6 +52,15 @@ export async function getJsonPage(
 export async function requestProbeJson(id: string, method: 'GET' | 'PUT' | 'DELETE', signal: AbortSignal, data?: unknown): Promise<unknown> {
   if (!z.uuid().safeParse(id).success || !['GET', 'PUT', 'DELETE'].includes(method)) throw new LmsRequestError('INVALID_RESPONSE');
   const path = `/api/v1/users/self/custom_data/ssu_lms_todo/v1/probes/${id}?ns=app.ssu-lms-todo`;
+  return requestCustomJson(path, method, signal, data);
+}
+
+export async function requestSourceJson(key: string | null, method: 'GET' | 'PUT', signal: AbortSignal, data?: unknown): Promise<unknown> {
+  if ((key !== null && !/^[A-Za-z0-9_-]{1,2000}$/.test(key)) || (method === 'PUT' && key === null)) throw new LmsRequestError('INVALID_RESPONSE');
+  return requestCustomJson(`/api/v1/users/self/custom_data/ssu_lms_todo/v1/source${key === null ? '' : '/' + key + '/state'}?ns=app.ssu-lms-todo`, method, signal, data);
+}
+
+async function requestCustomJson(path: string, method: 'GET' | 'PUT' | 'DELETE', signal: AbortSignal, data?: unknown): Promise<unknown> {
   const headers: Record<string, string> = { Accept: 'application/json', 'X-Requested-With': 'XMLHttpRequest' };
   if (method !== 'GET') {
     try {

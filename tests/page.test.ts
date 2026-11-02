@@ -1,4 +1,5 @@
 import { createPanel } from '../src/ui/panel';
+vi.mock('../src/personal/session', () => ({ startPersonalSession: vi.fn(() => ({ sync: vi.fn(), set: vi.fn() })) }));
 vi.mock('../src/ui/panel', () => ({ createPanel: vi.fn(async () => ({ mount: vi.fn(), remove: vi.fn(), update: vi.fn(), connected: () => true })) }));
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
