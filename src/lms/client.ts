@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { isCanvasUrl } from '../messaging/ready';
 
 export const lmsIdSchema = z.union([z.int().positive(), z.string().regex(/^[1-9]\d*$/)]).transform(String);
-type LmsErrorCode = 'AUTH_REQUIRED' | 'INVALID_RESPONSE' | 'REQUEST_FAILED' | 'REQUEST_TIMEOUT';
+type LmsErrorCode = 'AUTH_REQUIRED' | 'INVALID_RESPONSE' | 'REQUEST_FAILED' | 'REQUEST_TIMEOUT' | 'ACCOUNT_CHANGED' | 'STORAGE_CONFLICT';
 
 export class LmsRequestError extends Error {
   constructor(readonly code: LmsErrorCode, readonly status?: number) {
@@ -45,6 +45,33 @@ export async function getJsonPage(
   signal: AbortSignal,
   headers: Record<string, string> = { Accept: 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
 ): Promise<{ data: unknown; url: string; link: string | null }> {
+  return requestJsonPage(path, signal, headers);
+}
+
+// Only the UUID probe endpoint can use the write-capable transport.
+export async function requestProbeJson(id: string, method: 'GET' | 'PUT' | 'DELETE', signal: AbortSignal, data?: unknown): Promise<unknown> {
+  if (!z.uuid().safeParse(id).success || !['GET', 'PUT', 'DELETE'].includes(method)) throw new LmsRequestError('INVALID_RESPONSE');
+  const path = `/api/v1/users/self/custom_data/ssu_lms_todo/v1/probes/${id}?ns=app.ssu-lms-todo`;
+  const headers: Record<string, string> = { Accept: 'application/json', 'X-Requested-With': 'XMLHttpRequest' };
+  if (method !== 'GET') {
+    try {
+      const cookie = document.cookie.split(';').map(part => part.trim()).find(part => part.startsWith('_csrf_token='));
+      const token = decodeURIComponent(cookie?.slice('_csrf_token='.length) ?? '');
+      if (!token.trim()) throw new Error();
+      headers['X-CSRF-Token'] = token;
+    } catch { throw new LmsRequestError('AUTH_REQUIRED'); }
+  }
+  if (method === 'PUT') headers['Content-Type'] = 'application/json';
+  const result = await requestJsonPage(path, signal, headers, {
+    method, ...(method === 'PUT' ? { body: JSON.stringify({ ns: 'app.ssu-lms-todo', data }) } : {}),
+  });
+  return result.data;
+}
+
+async function requestJsonPage(
+  path: string, signal: AbortSignal, headers: Record<string, string>,
+  probe?: { method: 'GET' | 'PUT' | 'DELETE'; body?: string },
+): Promise<{ data: unknown; url: string; link: string | null }> {
   signal.throwIfAborted();
   const url = new URL(path, 'https://canvas.ssu.ac.kr');
   if (!isCanvasUrl(url.href)) throw new LmsRequestError('INVALID_RESPONSE');
@@ -58,19 +85,29 @@ export async function getJsonPage(
   }, 15_000);
 
   try {
-    const response = await fetch(url.href, { credentials: 'same-origin', headers, signal: controller.signal });
+    const response = await fetch(url.href, { credentials: 'same-origin', headers, signal: controller.signal,
+      ...(probe ? { ...probe, redirect: 'error' as const } : {}),
+    });
     controller.signal.throwIfAborted();
     if (response.status === 401 || response.status === 403) throw new LmsRequestError('AUTH_REQUIRED', response.status);
-    if (!response.ok) throw new LmsRequestError('REQUEST_FAILED', response.status);
+    if (probe && response.status === 409) throw new LmsRequestError('STORAGE_CONFLICT', 409);
+    if (!response.ok && !(probe?.method === 'GET' && response.status === 400)) throw new LmsRequestError('REQUEST_FAILED', response.status);
     if (!isCanvasUrl(response.url)) throw new LmsRequestError('INVALID_RESPONSE');
+    if (probe && new URL(response.url).pathname !== url.pathname) throw new LmsRequestError('AUTH_REQUIRED');
     const text = await response.text();
     controller.signal.throwIfAborted();
+    if (probe && /^\s*</.test(text)) throw new LmsRequestError('AUTH_REQUIRED');
+    let data: unknown;
     try {
-      const data: unknown = JSON.parse(text.startsWith('while(1);') ? text.slice('while(1);'.length) : text);
-      return { data, url: response.url, link: response.headers.get('Link') };
+      data = JSON.parse(text.startsWith('while(1);') ? text.slice('while(1);'.length) : text);
     } catch {
       throw new LmsRequestError('INVALID_RESPONSE');
     }
+    if (!response.ok) {
+      if (!z.object({ message: z.literal('no data for scope') }).safeParse(data).success) throw new LmsRequestError('REQUEST_FAILED', response.status);
+      data = null;
+    } else if (probe && (data === null || typeof data !== 'object' || Array.isArray(data))) throw new LmsRequestError('INVALID_RESPONSE');
+    return { data, url: response.url, link: response.headers.get('Link') };
   } catch (error) {
     signal.throwIfAborted();
     if (timedOut) throw new LmsRequestError('REQUEST_TIMEOUT');
