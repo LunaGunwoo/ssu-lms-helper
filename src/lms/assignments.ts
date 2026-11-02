@@ -225,6 +225,7 @@ export async function reportAssignments(courses: readonly Course[], user: Curren
         title: item.title,
         unlock: formatDate(item.unlock, '시작일'),
         due: formatDate(item.due, '마감'),
+        dueState: item.due.kind === 'known' ? (Date.parse(item.due.at) <= now ? 'overdue' : 'upcoming') : item.due.kind,
         lockedForUser: formatBoolean(item.lockedForUser),
         'submission.workflowState': item.submission && item.submission.workflowState !== 'unknown' ? item.submission.workflowState : '확인 필요',
         'submission.submittedAt': formatDate(item.submission?.submittedAt, '제출 시각'),

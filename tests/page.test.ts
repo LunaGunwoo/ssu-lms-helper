@@ -393,7 +393,7 @@ describe('shared page entrypoint', () => {
     expect(getCurrentUser).toHaveBeenCalledOnce();
 
     expect(console.table).toHaveBeenCalledExactlyOnceWith([{
-      courseName: 'Private course', title: 'Private assignment', unlock: '시작일 확인 필요', due: '마감 확인 필요', lockedForUser: '확인 필요',
+      courseName: 'Private course', title: 'Private assignment', unlock: '시작일 확인 필요', due: '마감 확인 필요', dueState: 'unknown', lockedForUser: '확인 필요',
       'submission.workflowState': '확인 필요', 'submission.submittedAt': '제출 시각 확인 필요', 'submission.excused': '확인 필요', 'submission.redoRequest': '확인 필요', officialState: 'unknown',
     }]);
     render('10');
@@ -498,7 +498,7 @@ describe('assignment unlock refresh', () => {
   const now = Date.parse('2026-10-20T16:00:00Z');
   const maxDelay = 2_147_483_647;
 
-  async function setup(unlocks: number[], lockedForUser = false) {
+  async function setup(unlocks: number[], lockedForUser = false, due: string | null = null) {
     vi.setSystemTime(now);
     const terms = await vi.importActual<typeof import('../src/lms/terms')>('../src/lms/terms');
     vi.mocked(reportTermScope).mockImplementationOnce(terms.reportTermScope);
@@ -507,7 +507,7 @@ describe('assignment unlock refresh', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const response = (data: unknown, url: string, status = 200) => Object.defineProperty(new Response(JSON.stringify(data), { status }), 'url', { value: url });
     const rows = (courseId = 101) => unlocks.map((at, index) => ({
-      id: index + 1, course_id: courseId, name: `Fixture ${index}`, due_at: null,
+      id: index + 1, course_id: courseId, name: `Fixture ${index}`, due_at: due,
       unlock_at: new Date(at).toISOString(), updated_at: null, published: true,
       locked_for_user: lockedForUser, submission_types: ['online_upload'],
       submission: { workflow_state: 'unsubmitted', submitted_at: null, excused: false, redo_request: false, assignment_visible: true },
@@ -534,6 +534,22 @@ describe('assignment unlock refresh', () => {
     const summary = () => info.mock.calls.filter(call => call[1] === 'ASSIGNMENTS').at(-1)?.[3];
     return { info, warn, fetchMock, render, assignments, courses, summary, response, rows };
   }
+
+  it('recalculates due state only on collection, without a deadline timer or automatic output', async () => {
+    const h = await setup([now], false, new Date(now + 1_000).toISOString());
+    expect(console.table).toHaveBeenLastCalledWith([expect.objectContaining({ dueState: 'upcoming' })]);
+    const requests = h.fetchMock.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(h.fetchMock).toHaveBeenCalledTimes(requests);
+    expect(console.table).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
+    h.render('20');
+    await vi.advanceTimersByTimeAsync(300);
+    expect(h.assignments()).toHaveLength(2);
+    expect(console.table).toHaveBeenCalledTimes(2);
+    expect(console.table).toHaveBeenLastCalledWith([expect.objectContaining({ dueState: 'overdue' })]);
+    expect(h.warn).not.toHaveBeenCalled();
+  });
 
   it('refreshes simultaneous starts once, then schedules the next start without repeating videos or terms', async () => {
     const h = await setup([now + 1_000, now + 1_000, now + 2_000]);

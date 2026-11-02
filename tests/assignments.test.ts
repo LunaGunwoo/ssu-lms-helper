@@ -36,6 +36,7 @@ const emptySummary = { succeededCourses: 0, failedCourses: 0, restrictedCourses:
 
 beforeEach(() => {
   vi.useFakeTimers();
+  vi.setSystemTime(Date.parse('2026-10-20T16:00:00Z'));
   fetchMock.mockReset();
   vi.mocked(getRestrictedCourseIds).mockReset().mockResolvedValue(new Set());
   vi.stubGlobal('fetch', fetchMock);
@@ -188,6 +189,49 @@ describe('assignment state', () => {
 });
 
 describe('whole-course collection', () => {
+  it('classifies raw deadlines at millisecond boundaries without changing rows, order or diagnostics', async () => {
+    const now = Date.now();
+    const fixtures = [
+      ['Future', new Date(now + 1).toISOString()],
+      ['Exact', '2026-10-21T01:00:00+09:00'],
+      ['Past', new Date(now - 1).toISOString()],
+      ['Same instant', '2026-10-20T16:00:00Z'],
+      ['None', null], ['Missing', undefined], ['Invalid', 'invalid'],
+    ].map(([name, due_at], index) => ({ ...pendingAssignment(index + 1), name, due_at }));
+    fetchMock.mockImplementation(async input => String(input).endsWith('/profile') ? response(profile, String(input)) : response(fixtures, String(input)));
+    await expect(reportAssignments([course(10)], user, controller.signal)).resolves.toBeNull();
+    const rows = vi.mocked(console.table).mock.calls[0]![0] as Record<string, unknown>[];
+    expect(rows.map(row => [row.title, row.dueState])).toEqual([
+      ['Past', 'overdue'], ['Exact', 'overdue'], ['Same instant', 'overdue'], ['Future', 'upcoming'],
+      ['None', 'none'], ['Missing', 'unknown'], ['Invalid', 'unknown'],
+    ]);
+    expect(Object.keys(rows[0]!)).toEqual([
+      'courseName', 'title', 'unlock', 'due', 'dueState', 'lockedForUser', 'submission.workflowState',
+      'submission.submittedAt', 'submission.excused', 'submission.redoRequest', 'officialState',
+    ]);
+    expect(console.info).toHaveBeenCalledExactlyOnceWith('[ssu-lms-helper]', 'ASSIGNMENTS', 'CONFIRMED', {
+      ...emptySummary, succeededCourses: 1, count: 7, displayedCount: 7, unknownItems: 2,
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(console.warn).not.toHaveBeenCalled();
+  });
+
+  it('classifies deadlines using the time after final account confirmation', async () => {
+    const now = Date.now();
+    let confirm!: () => void;
+    fetchMock.mockImplementation(async input => String(input).endsWith('/profile')
+      ? new Promise(resolve => { confirm = () => resolve(response(profile, String(input))); })
+      : response([{ ...pendingAssignment(), due_at: new Date(now + 1_000).toISOString() }], String(input)));
+    const pending = reportAssignments([course(10)], user, controller.signal);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(console.table).not.toHaveBeenCalled();
+    vi.setSystemTime(now + 1_000);
+    confirm();
+    await pending;
+    expect(console.table).toHaveBeenCalledExactlyOnceWith([expect.objectContaining({ dueState: 'overdue', officialState: 'incomplete' })]);
+  });
+
   it('hides only explicit locks and preserves unknown lock values and collection diagnostics', async () => {
     const fixtures = [true, false, null, undefined, 'true', 'false'].map((locked, index) => ({
       ...pendingAssignment(index + 1), name: `Lock ${index}`, locked_for_user: locked,
@@ -292,7 +336,7 @@ describe('whole-course collection', () => {
     if (empty) expect(console.table).not.toHaveBeenCalled();
     else {
       expect(console.table).toHaveBeenCalledExactlyOnceWith([{
-        courseName: 'Private course', title: 'Fixture assignment', unlock: '시작일 없음', due: '2026. 10. 20. 23:59:37', lockedForUser: '아니오',
+        courseName: 'Private course', title: 'Fixture assignment', unlock: '시작일 없음', due: '2026. 10. 20. 23:59:37', dueState: 'overdue', lockedForUser: '아니오',
         'submission.workflowState': 'unsubmitted', 'submission.submittedAt': '제출 시각 없음', 'submission.excused': '아니오', 'submission.redoRequest': '아니오', officialState: 'incomplete',
       }]);
       expect(vi.mocked(console.info).mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(console.table).mock.invocationCallOrder[0]!);
@@ -351,17 +395,17 @@ describe('whole-course collection', () => {
     for (const id of ['12', '11', '10']) { requests.get(id)!(); await vi.advanceTimersByTimeAsync(0); }
     await pending;
     expect(console.table).toHaveBeenCalledExactlyOnceWith([
-      { courseName: 'Course 10', title: 'Graded without submission time', unlock: '시작일 없음', due: '2026. 10. 21. 01:00:00', lockedForUser: '아니오',
+      { courseName: 'Course 10', title: 'Graded without submission time', unlock: '시작일 없음', due: '2026. 10. 21. 01:00:00', dueState: 'overdue', lockedForUser: '아니오',
         'submission.workflowState': 'graded', 'submission.submittedAt': '제출 시각 없음', 'submission.excused': '확인 필요', 'submission.redoRequest': '확인 필요', officialState: 'review_required' },
-      { courseName: 'Course 11', title: 'Tied across courses', unlock: '시작일 없음', due: '2026. 10. 21. 01:00:00', lockedForUser: '아니오',
+      { courseName: 'Course 11', title: 'Tied across courses', unlock: '시작일 없음', due: '2026. 10. 21. 01:00:00', dueState: 'overdue', lockedForUser: '아니오',
         'submission.workflowState': 'unsubmitted', 'submission.submittedAt': '제출 시각 없음', 'submission.excused': '아니오', 'submission.redoRequest': '아니오', officialState: 'incomplete' },
-      { courseName: 'Course 12', title: 'Later', unlock: '시작일 없음', due: '2026. 10. 21. 12:00:00', lockedForUser: '아니오',
+      { courseName: 'Course 12', title: 'Later', unlock: '시작일 없음', due: '2026. 10. 21. 12:00:00', dueState: 'upcoming', lockedForUser: '아니오',
         'submission.workflowState': 'unsubmitted', 'submission.submittedAt': '제출 시각 없음', 'submission.excused': '아니오', 'submission.redoRequest': '아니오', officialState: 'incomplete' },
-      { courseName: 'Course 11', title: 'Unsubmitted', unlock: '시작일 없음', due: '마감 없음', lockedForUser: '아니오',
+      { courseName: 'Course 11', title: 'Unsubmitted', unlock: '시작일 없음', due: '마감 없음', dueState: 'none', lockedForUser: '아니오',
         'submission.workflowState': 'unsubmitted', 'submission.submittedAt': '제출 시각 없음', 'submission.excused': '아니오', 'submission.redoRequest': '아니오', officialState: 'incomplete' },
-      { courseName: 'Course 10', title: 'Missing submission', unlock: '시작일 없음', due: '마감 확인 필요', lockedForUser: '확인 필요',
+      { courseName: 'Course 10', title: 'Missing submission', unlock: '시작일 없음', due: '마감 확인 필요', dueState: 'unknown', lockedForUser: '확인 필요',
         'submission.workflowState': '확인 필요', 'submission.submittedAt': '제출 시각 확인 필요', 'submission.excused': '확인 필요', 'submission.redoRequest': '확인 필요', officialState: 'unknown' },
-      { courseName: 'Course 11', title: 'Future state', unlock: '시작일 없음', due: '마감 확인 필요', lockedForUser: '아니오',
+      { courseName: 'Course 11', title: 'Future state', unlock: '시작일 없음', due: '마감 확인 필요', dueState: 'unknown', lockedForUser: '아니오',
         'submission.workflowState': '확인 필요', 'submission.submittedAt': '제출 시각 확인 필요', 'submission.excused': '확인 필요', 'submission.redoRequest': '확인 필요', officialState: 'unknown' },
     ]);
     expect(console.info).toHaveBeenCalledExactlyOnceWith('[ssu-lms-helper]', 'ASSIGNMENTS', 'CONFIRMED', {
@@ -382,7 +426,7 @@ describe('whole-course collection', () => {
       ...emptySummary, succeededCourses: 1, failedCourses: 1, count: 1, displayedCount: 1,
     });
     expect(console.table).toHaveBeenCalledExactlyOnceWith([{
-      courseName: 'Private course', title: 'Fixture assignment', unlock: '시작일 없음', due: '2026. 10. 20. 23:59:37', lockedForUser: '아니오',
+      courseName: 'Private course', title: 'Fixture assignment', unlock: '시작일 없음', due: '2026. 10. 20. 23:59:37', dueState: 'overdue', lockedForUser: '아니오',
       'submission.workflowState': 'unsubmitted', 'submission.submittedAt': '제출 시각 없음', 'submission.excused': '아니오', 'submission.redoRequest': '아니오', officialState: 'incomplete',
     }]);
   });
