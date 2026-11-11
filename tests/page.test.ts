@@ -9,6 +9,7 @@ import { reportReady } from '../src/messaging/report-ready';
 import { getCurrentUser, reportCurrentUser } from '../src/lms/current-user';
 import { reportTermScope } from '../src/lms/terms';
 import { reportPendingVideos } from '../src/lms/pending-videos';
+import { reportPlannerNotes } from '../src/lms/planner';
 import { LmsRequestError } from '../src/lms/client';
 import page from '../entrypoints/lms.content';
 
@@ -20,6 +21,7 @@ vi.mock('../src/lms/current-user', () => ({
 }));
 vi.mock('../src/lms/terms', () => ({ reportTermScope: vi.fn(async () => {}) }));
 vi.mock('../src/lms/pending-videos', () => ({ reportPendingVideos: vi.fn(async () => true) }));
+vi.mock('../src/lms/planner', () => ({ reportPlannerNotes: vi.fn(async () => true) }));
 
 // 대시보드 공통 구조: 헤더는 main의 바깥에 있으며, 학기 선택은 비어 있을 수 있다.
 const dashboard = '<header class="xndb-header"></header><main class="xn-main-section"><p></p><div class="xn-head-total-student"></div><div></div></main>';
@@ -31,6 +33,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   vi.spyOn(console, 'table').mockImplementation(() => {});
   vi.mocked(reportPendingVideos).mockReset().mockResolvedValue(true);
+  vi.mocked(reportPlannerNotes).mockReset().mockResolvedValue(true);
   vi.mocked(getCurrentUser).mockReset().mockResolvedValue({ id: '42', loginId: 'fixture-login' });
   vi.stubGlobal('location', new URL('https://canvas.ssu.ac.kr/'));
   document.body.innerHTML = '';
@@ -171,6 +174,57 @@ describe('common dashboard DOM', () => {
 });
 
 describe('shared page entrypoint', () => {
+  it('starts planner independently of terms and restarts it only on manual refresh', async () => {
+    const signals: AbortSignal[] = [];
+    vi.mocked(reportPlannerNotes).mockImplementation(async (_user, signal) => { signals.push(signal); return true; });
+    document.body.innerHTML = dashboard;
+    startPage();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(reportPlannerNotes).toHaveBeenCalledExactlyOnceWith({ id: '42', loginId: 'fixture-login' }, expect.any(AbortSignal));
+    const scopeChanged = vi.mocked(reportTermScope).mock.calls.at(-1)![3];
+    scopeChanged!({ status: 'NONE', ids: [] });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(reportPlannerNotes).toHaveBeenCalledOnce();
+    const refresh = vi.mocked(createPanel).mock.calls.at(-1)![1];
+    refresh();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(reportPlannerNotes).toHaveBeenCalledTimes(2);
+    expect(signals[0]!.aborted).toBe(true);
+    expect(signals[1]!.aborted).toBe(false);
+    controller.abort();
+    expect(signals[1]!.aborted).toBe(true);
+  });
+
+  it('does not await planner before starting term collection and stops on account failure', async () => {
+    let complete!: (value: boolean) => void;
+    vi.mocked(reportPlannerNotes).mockImplementationOnce(() => new Promise(resolve => { complete = resolve; }));
+    document.body.innerHTML = dashboard;
+    startPage();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(reportTermScope).toHaveBeenCalledOnce();
+    const signal = vi.mocked(reportPlannerNotes).mock.calls.at(-1)![1];
+    complete(false);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(signal.aborted).toBe(true);
+    const ui = await vi.mocked(createPanel).mock.results.at(-1)!.value;
+    expect(ui.update).toHaveBeenLastCalledWith(expect.objectContaining({ busy: false, message: expect.stringContaining('사용자 정보') }));
+  });
+
+  it('ignores an old planner failure after manual refresh starts a new session', async () => {
+    let complete!: (value: boolean) => void;
+    vi.mocked(reportPlannerNotes).mockImplementationOnce(() => new Promise(resolve => { complete = resolve; }));
+    document.body.innerHTML = dashboard;
+    startPage();
+    await vi.advanceTimersByTimeAsync(0);
+    vi.mocked(reportTermScope).mock.calls.at(-1)![3]!({ status: 'NONE', ids: [] });
+    vi.mocked(createPanel).mock.calls.at(-1)![1]();
+    await vi.advanceTimersByTimeAsync(0);
+    const signal = vi.mocked(reportPlannerNotes).mock.calls.at(-1)![1];
+    complete(false);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(signal.aborted).toBe(false);
+  });
+
   it('initializes a dashboard on a new Canvas path once per document', async () => {
     vi.stubGlobal('location', new URL('https://canvas.ssu.ac.kr/new-dashboard-path'));
     vi.mocked(reportReady).mockImplementationOnce(() => new Promise(() => {}));

@@ -11,6 +11,7 @@ import { reportTermScope, type TermScope } from '../src/lms/terms';
 import { reportCourses } from '../src/lms/courses';
 import { reportAssignments } from '../src/lms/assignments';
 import { reportPendingVideos } from '../src/lms/pending-videos';
+import { reportPlannerNotes } from '../src/lms/planner';
 import { startPersonalSession } from '../src/personal/session';
 
 export default defineContentScript({
@@ -123,6 +124,7 @@ export default defineContentScript({
       void reportCurrentUser(signal).then(user => {
         if (signal.aborted) return;
         if (!user) { failAll(); return; }
+        void reportPlannerNotes(user, signal).then(canContinue => { if (!signal.aborted && !canContinue) failAll(); });
         if (personalUser !== user.id + ':' + user.loginId) {
           clearPersonal(); personalUser = user.id + ':' + user.loginId; personalController = new AbortController();
           const personalSignal = personalController.signal;
