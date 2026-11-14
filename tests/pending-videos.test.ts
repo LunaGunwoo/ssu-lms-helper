@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { getPendingVideos, reportPendingVideos } from '../src/lms/pending-videos';
+import { setDebugEnabled } from '../src/logging';
 
 const fetchMock = vi.fn<typeof fetch>();
 const endpoint = 'https://canvas.ssu.ac.kr/learningx/api/v1/learn_activities/to_dos';
@@ -13,6 +14,21 @@ const video = (componentId = 101) => ({
 });
 const payload = (items: unknown[] = [video()]) => ({ to_dos: [{ course_id: 1, todo_list: items }] });
 let controller: AbortController;
+
+it('keeps video requests and callbacks identical across logging modes', async () => {
+  fetchMock.mockImplementation(async input => response(String(input).includes('/profile') ? profile : payload(), String(input)));
+  const output = vi.fn(); const formatter = vi.spyOn(Intl, 'DateTimeFormat');
+  setDebugEnabled(false);
+  const first = await reportPendingVideos(['10'], [course()], user, controller.signal, output);
+  const calls = fetchMock.mock.calls.map(call => call[0]);
+  expect(formatter).not.toHaveBeenCalled();
+  expect(console.info).not.toHaveBeenCalled(); expect(console.table).not.toHaveBeenCalled();
+  fetchMock.mockClear(); setDebugEnabled(true);
+  expect(await reportPendingVideos(['10'], [course()], user, controller.signal, output)).toBe(first);
+  expect(output.mock.calls[1]![0]).toEqual(output.mock.calls[0]![0]);
+  expect(fetchMock.mock.calls.map(call => call[0])).toEqual(calls);
+  expect(console.table).toHaveBeenCalledOnce();
+});
 
 function response(data: unknown, url = endpoint, status = 200) {
   return Object.defineProperty(new Response('while(1);' + JSON.stringify(data), { status }), 'url', { value: url });

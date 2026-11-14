@@ -1,3 +1,4 @@
+import { logger } from '../logging';
 import { z } from 'zod';
 import { getLearningXJson, lmsIdSchema, LmsRequestError } from './client';
 import type { CurrentUser } from './current-user';
@@ -35,14 +36,14 @@ export async function reportTermScope(
       const status = selection.status === 'SELECTED'
         ? selection.ids.every(id => ids.has(id)) ? 'CONFIRMED' : 'INVALID'
         : selection.status;
-      if (status === 'CONFIRMED') console.info('[ssu-lms-helper]', 'TERM_SCOPE', status, { count: selection.ids.length });
-      else if (status === 'INVALID' || status === 'UNAVAILABLE') console.warn('[ssu-lms-helper]', 'TERM_SCOPE', status);
-      else console.info('[ssu-lms-helper]', 'TERM_SCOPE', status);
+      if (status === 'CONFIRMED') logger.info('TERM_SCOPE', status, { count: selection.ids.length });
+      else if (status === 'INVALID' || status === 'UNAVAILABLE') logger.warn('TERM_SCOPE', status);
+      else logger.info('TERM_SCOPE', status);
       onChange?.({ status, ids: status === 'CONFIRMED' ? selection.ids : [] });
     }, signal);
   } catch (error) {
     if (!signal.aborted) onChange?.({ status: 'FAILED', ids: [] });
-    if (!signal.aborted) console.warn('[ssu-lms-helper]', 'TERM_SCOPE',
+    if (!signal.aborted) logger.warn('TERM_SCOPE',
       error instanceof LmsRequestError ? error.code : 'REQUEST_FAILED');
   }
 }

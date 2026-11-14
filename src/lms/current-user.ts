@@ -1,3 +1,4 @@
+import { logger } from '../logging';
 import { z } from 'zod';
 import { getJson, lmsIdSchema, LmsRequestError } from './client';
 
@@ -17,10 +18,10 @@ export async function reportCurrentUser(signal: AbortSignal): Promise<CurrentUse
   try {
     const user = await getCurrentUser(signal);
     if (signal.aborted) return null;
-    console.info('[ssu-lms-helper]', 'CURRENT_USER', 'CONFIRMED');
+    logger.info('CURRENT_USER', 'CONFIRMED');
     return user;
   } catch (error) {
-    if (!signal.aborted) console.warn('[ssu-lms-helper]', 'CURRENT_USER',
+    if (!signal.aborted) logger.warn('CURRENT_USER',
       error instanceof LmsRequestError ? error.code : 'REQUEST_FAILED');
     return null;
   }

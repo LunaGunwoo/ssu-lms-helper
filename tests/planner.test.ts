@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { getPlannerNotes, reportPlannerNotes } from '../src/lms/planner';
+import { setDebugEnabled } from '../src/logging';
 
 const origin = 'https://canvas.ssu.ac.kr';
 const user = { id: '42', loginId: 'fixture-login' };
@@ -9,6 +10,22 @@ const override = (id = 1, complete = true) => ({ id, user_id: 42, plannable_type
   plannable_id: id, marked_complete: complete, workflow_state: 'active', deleted_at: null, dismissed: true });
 const fetchMock = vi.fn<typeof fetch>();
 let controller: AbortController;
+
+it('keeps planner collection active without tables in normal mode and retains minimum failures', async () => {
+  serve(); const formatter = vi.spyOn(Intl, 'DateTimeFormat');
+  setDebugEnabled(false);
+  expect(await reportPlannerNotes(user, controller.signal)).toBe(true);
+  const calls = fetchMock.mock.calls.map(call => call[0]);
+  expect(console.info).not.toHaveBeenCalled(); expect(console.table).not.toHaveBeenCalled();
+  expect(formatter).not.toHaveBeenCalled();
+  fetchMock.mockClear(); setDebugEnabled(true);
+  expect(await reportPlannerNotes(user, controller.signal)).toBe(true);
+  expect(fetchMock.mock.calls.map(call => call[0])).toEqual(calls);
+  expect(console.table).toHaveBeenCalledOnce();
+  setDebugEnabled(false); serve({});
+  expect(await reportPlannerNotes(user, controller.signal)).toBe(true);
+  expect(console.warn).toHaveBeenLastCalledWith('[ssu-lms-helper]', 'PLANNER_NOTES', 'INVALID_RESPONSE');
+});
 
 function response(data: unknown, url: string, status = 200, link?: string) {
   return Object.defineProperty(new Response('while(1);' + JSON.stringify(data), {
@@ -95,7 +112,7 @@ it.each(['malformed', 'duplicate', 'failed', 'bad-page'])('never infers incomple
 it('does not turn failed notes into a successful empty list', async () => {
   serve({ error: 'private' });
   expect(await reportPlannerNotes(user, controller.signal)).toBe(true);
-  expect(console.warn).toHaveBeenCalledWith('[ssu-lms-helper]', 'PLANNER_NOTES', 'FAILED', { code: 'INVALID_RESPONSE' });
+  expect(console.warn).toHaveBeenCalledWith('[ssu-lms-helper]', 'PLANNER_NOTES', 'INVALID_RESPONSE');
   expect(console.info).not.toHaveBeenCalled();
   expect(console.table).not.toHaveBeenCalled();
 });
@@ -161,7 +178,7 @@ it('suppresses delayed results after cancellation and cleans up a request timeou
   const timeout = reportPlannerNotes(user, controller.signal);
   await vi.advanceTimersByTimeAsync(15_000);
   expect(await timeout).toBe(true);
-  expect(console.warn).toHaveBeenCalledWith('[ssu-lms-helper]', 'PLANNER_NOTES', 'FAILED', { code: 'REQUEST_TIMEOUT' });
+  expect(console.warn).toHaveBeenCalledWith('[ssu-lms-helper]', 'PLANNER_NOTES', 'REQUEST_TIMEOUT');
 });
 
 it('does not publish if cancelled during the final profile check', async () => {

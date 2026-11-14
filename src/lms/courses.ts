@@ -1,3 +1,4 @@
+import { logger } from '../logging';
 import { z } from 'zod';
 import { canvasPageUrl, getJsonPage, getLearningXJson, lmsIdSchema, LmsRequestError, nextCanvasPage } from './client';
 
@@ -29,10 +30,10 @@ export async function reportCourses(termIds: readonly string[], signal: AbortSig
   try {
     const courses = await getCourses(termIds, signal);
     if (signal.aborted) return null;
-    console.info('[ssu-lms-helper]', 'COURSES', 'CONFIRMED', { count: courses.length });
+    logger.info('COURSES', 'CONFIRMED', { count: courses.length });
     return courses;
   } catch (error) {
-    if (!signal.aborted) console.warn('[ssu-lms-helper]', 'COURSES',
+    if (!signal.aborted) logger.warn('COURSES',
       error instanceof LmsRequestError ? error.code : 'REQUEST_FAILED');
     return null;
   }

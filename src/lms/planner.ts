@@ -1,3 +1,4 @@
+import { logger } from '../logging';
 import { z } from 'zod';
 import { canvasPageUrl, getJsonPage, lmsIdSchema, LmsRequestError, nextCanvasPage } from './client';
 import { getCurrentUser, type CurrentUser } from './current-user';
@@ -109,24 +110,25 @@ export async function reportPlannerNotes(user: CurrentUser, signal: AbortSignal)
     if (signal.aborted) return false;
     if (current.id !== user.id || current.loginId !== user.loginId) failure = 'ACCOUNT_CHANGED';
     if (failure === 'ACCOUNT_CHANGED' || failure === 'AUTH_REQUIRED') {
-      console.warn('[ssu-lms-helper]', 'PLANNER_NOTES', failure);
+      logger.warn('PLANNER_NOTES', failure);
       return false;
     }
     if (!result) {
-      console.warn('[ssu-lms-helper]', 'PLANNER_NOTES', 'FAILED', { code: failure });
+      logger.warn('PLANNER_NOTES', failure ?? 'REQUEST_FAILED');
       return true;
     }
     const unknownItems = result.items.filter(item => item.due.kind === 'unknown' || item.markedComplete === null).length;
     const summary = { count: result.items.length, invalidItems: result.invalidItems, invalidOverrides: result.invalidOverrides,
       unknownItems, ...(result.overrideError ? { overrideError: result.overrideError } : {}) };
-    if (result.invalidItems || result.invalidOverrides || result.overrideError || unknownItems) console.warn('[ssu-lms-helper]', 'PLANNER_NOTES', 'PARTIAL', summary);
-    else console.info('[ssu-lms-helper]', 'PLANNER_NOTES', 'CONFIRMED', summary);
+    if (result.invalidItems || result.invalidOverrides || result.overrideError || unknownItems) logger.warn('PLANNER_NOTES', 'PARTIAL', summary);
+    else logger.info('PLANNER_NOTES', 'CONFIRMED', summary);
+    if (!logger.debugEnabled) return true;
     const order = { known: 0, none: 1, unknown: 2 };
     const formatter = new Intl.DateTimeFormat('ko-KR', {
       timeZone: 'Asia/Seoul', year: 'numeric', month: '2-digit', day: '2-digit',
       hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
     });
-    if (result.items.length) console.table([...result.items].sort((a, b) => order[a.due.kind] - order[b.due.kind] ||
+    if (result.items.length) logger.table([...result.items].sort((a, b) => order[a.due.kind] - order[b.due.kind] ||
       (a.due.kind === 'known' && b.due.kind === 'known' ? Date.parse(a.due.at) - Date.parse(b.due.at) : 0) || a.id.localeCompare(b.id)
     ).map(item => ({
       id: item.id, courseId: item.courseId, title: item.title,
@@ -135,7 +137,7 @@ export async function reportPlannerNotes(user: CurrentUser, signal: AbortSignal)
     })));
     return true;
   } catch (error) {
-    if (!signal.aborted) console.warn('[ssu-lms-helper]', 'PLANNER_NOTES', error instanceof LmsRequestError ? error.code : 'REQUEST_FAILED');
+    if (!signal.aborted) logger.warn('PLANNER_NOTES', error instanceof LmsRequestError ? error.code : 'REQUEST_FAILED');
     return false;
   }
 }

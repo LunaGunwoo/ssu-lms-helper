@@ -1,3 +1,4 @@
+import { logger } from '../src/logging';
 import { createPanel } from '../src/ui/panel';
 import { emptySection, assignmentSection, videoSection, type PanelState } from '../src/ui/model';
 import { defineContentScript } from 'wxt/utils/define-content-script';
@@ -13,6 +14,7 @@ import { reportAssignments } from '../src/lms/assignments';
 import { reportPendingVideos } from '../src/lms/pending-videos';
 import { reportPlannerNotes } from '../src/lms/planner';
 import { startPersonalSession } from '../src/personal/session';
+import { initializeDebugLogging } from '../src/debug-settings';
 
 export default defineContentScript({
   matches: PAGE_MATCHES,
@@ -20,8 +22,10 @@ export default defineContentScript({
   runAt: 'document_idle',
   world: 'ISOLATED',
   cssInjectionMode: 'ui',
-  main(ctx) {
+  async main(ctx) {
     if (!isCanvasUrl(location.href) || ctx.isInvalid) return;
+    await initializeDebugLogging(ctx.signal);
+    if (ctx.isInvalid) return;
 
     let initialized = false;
     let mountGeneration = 0;
@@ -71,7 +75,7 @@ export default defineContentScript({
           const current = await getCurrentUser(signal);
           if (!isCurrentScope()) return;
           if (current.id !== user.id || current.loginId !== user.loginId) {
-            console.warn('[ssu-lms-helper]', 'ASSIGNMENTS', 'ACCOUNT_CHANGED');
+            logger.warn('ASSIGNMENTS', 'ACCOUNT_CHANGED');
             failAll();
             return;
           }
@@ -111,7 +115,7 @@ export default defineContentScript({
         schedule();
       };
       void collect().catch(error => {
-        if (!signal.aborted) console.warn('[ssu-lms-helper]', 'ASSIGNMENTS',
+        if (!signal.aborted) logger.warn('ASSIGNMENTS',
           error instanceof LmsRequestError ? error.code : 'REQUEST_FAILED');
         if (isCurrentScope()) failAll();
       });
@@ -144,7 +148,7 @@ export default defineContentScript({
           panel = await (panelPromise ??= createPanel(ctx, () => { if (!state.busy) startSession(); }, async record => { if (!personal) throw new Error('ACCOUNT_CHANGED'); await personal.set(record); }));
           if (generation !== mountGeneration || ctx.isInvalid || !isDashboard(document)) return;
           panel.mount(); startSession();
-        })().catch(() => { initialized = false; console.warn('[ssu-lms-helper]', 'UI_UNAVAILABLE'); });
+        })().catch(() => { initialized = false; logger.warn('UI', 'UNAVAILABLE'); });
       }, ctx.signal);
     };
     let main: Element | null = document.querySelector('.xn-main-section');

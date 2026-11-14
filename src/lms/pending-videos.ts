@@ -1,3 +1,4 @@
+import { logger } from '../logging';
 import type { CollectionReport } from './report';
 import { z } from 'zod';
 import { getLearningXJson, lmsIdSchema, LmsRequestError } from './client';
@@ -82,24 +83,24 @@ export async function reportPendingVideos(termIds: readonly string[], courses: r
     const current = await getCurrentUser(signal);
     if (signal.aborted) return false;
     if (current.id !== user.id || current.loginId !== user.loginId) {
-      console.warn('[ssu-lms-helper]', 'PENDING_VIDEOS', 'ACCOUNT_CHANGED');
+      logger.warn('PENDING_VIDEOS', 'ACCOUNT_CHANGED');
       onResult?.({ status: 'failed', items: [], checkedAt: Date.now(), fatal: true });
       return false;
     }
     onResult?.({ items: result?.items ?? [], status: !result ? 'failed' : result.invalidItems ? 'partial' : 'confirmed', checkedAt: Date.now() });
     if (!result) {
-      console.warn('[ssu-lms-helper]', 'PENDING_VIDEOS', failure);
+      logger.warn('PENDING_VIDEOS', failure);
     } else {
       const summary = { count: result.items.length, invalidItems: result.invalidItems, unsupportedItems: result.unsupportedItems };
-      if (result.invalidItems) console.warn('[ssu-lms-helper]', 'PENDING_VIDEOS', 'PARTIAL', summary);
-      else console.info('[ssu-lms-helper]', 'PENDING_VIDEOS', 'CONFIRMED', summary);
-      if (result.items.length) {
+      if (result.invalidItems) logger.warn('PENDING_VIDEOS', 'PARTIAL', summary);
+      else logger.info('PENDING_VIDEOS', 'CONFIRMED', summary);
+      if (logger.debugEnabled && result.items.length) {
         const formatter = new Intl.DateTimeFormat('ko-KR', {
           timeZone: 'Asia/Seoul', year: 'numeric', month: '2-digit', day: '2-digit',
           hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
         });
         const order = { known: 0, none: 1, unknown: 2 };
-        console.table([...result.items].sort((a, b) => {
+        logger.table([...result.items].sort((a, b) => {
           return order[a.due.kind] - order[b.due.kind] ||
             (a.due.kind === 'known' && b.due.kind === 'known' ? Date.parse(a.due.at) - Date.parse(b.due.at) : 0);
         }).map(item => ({
@@ -112,7 +113,7 @@ export async function reportPendingVideos(termIds: readonly string[], courses: r
     }
     return true;
   } catch (error) {
-    if (!signal.aborted) console.warn('[ssu-lms-helper]', 'PENDING_VIDEOS', error instanceof LmsRequestError ? error.code : 'REQUEST_FAILED');
+    if (!signal.aborted) logger.warn('PENDING_VIDEOS', error instanceof LmsRequestError ? error.code : 'REQUEST_FAILED');
     if (!signal.aborted) onResult?.({ status: 'failed', items: [], checkedAt: Date.now(), fatal: true });
     return false;
   }

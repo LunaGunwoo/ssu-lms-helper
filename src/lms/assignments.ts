@@ -1,3 +1,4 @@
+import { logger } from '../logging';
 import type { CollectionReport } from './report';
 import { z } from 'zod';
 import { canvasPageUrl, getJsonPage, lmsIdSchema, LmsRequestError, nextCanvasPage } from './client';
@@ -185,14 +186,14 @@ export async function reportAssignments(courses: readonly Course[], user: Curren
     }));
     signal.throwIfAborted();
     if (stopCode) {
-      console.warn('[ssu-lms-helper]', 'ASSIGNMENTS', stopCode);
+      logger.warn('ASSIGNMENTS', stopCode);
       onResult?.({ status: 'failed', items: [], checkedAt: Date.now(), fatal: true });
       return null;
     }
     const current = await getCurrentUser(controller.signal);
     if (signal.aborted) return null;
     if (current.id !== user.id || current.loginId !== user.loginId) {
-      console.warn('[ssu-lms-helper]', 'ASSIGNMENTS', 'ACCOUNT_CHANGED');
+      logger.warn('ASSIGNMENTS', 'ACCOUNT_CHANGED');
       onResult?.({ status: 'failed', items: [], checkedAt: Date.now(), fatal: true });
       return null;
     }
@@ -210,11 +211,11 @@ export async function reportAssignments(courses: readonly Course[], user: Curren
     summary.displayedCount = items.length;
     onResult?.({ items, checkedAt: now, status: summary.failedCourses && !summary.succeededCourses ? 'failed' : summary.failedCourses || summary.invalidItems || summary.restrictedCourses || summary.accessCheck === 'UNAVAILABLE' ? 'partial' : 'confirmed' });
     if (summary.failedCourses || summary.invalidItems) {
-      console.warn('[ssu-lms-helper]', 'ASSIGNMENTS', summary.succeededCourses ? 'PARTIAL' : 'FAILED', summary);
+      logger.warn('ASSIGNMENTS', summary.succeededCourses ? 'PARTIAL' : 'FAILED', summary);
     } else {
-      console.info('[ssu-lms-helper]', 'ASSIGNMENTS', summary.restrictedCourses ? 'PARTIAL' : 'CONFIRMED', summary);
+      logger.info('ASSIGNMENTS', summary.restrictedCourses ? 'PARTIAL' : 'CONFIRMED', summary);
     }
-    if (summary.displayedCount) {
+    if (logger.debugEnabled && summary.displayedCount) {
       const formatter = new Intl.DateTimeFormat('ko-KR', {
         timeZone: 'Asia/Seoul', year: 'numeric', month: '2-digit', day: '2-digit',
         hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
@@ -223,7 +224,7 @@ export async function reportAssignments(courses: readonly Course[], user: Curren
         ? formatter.format(new Date(date.at)) : date?.kind === 'none' ? `${label} 없음` : `${label} 확인 필요`;
       const formatBoolean = (value: boolean | null | undefined) => value === true ? '예' : value === false ? '아니오' : '확인 필요';
       const order = { known: 0, none: 1, unknown: 2 };
-      console.table(items.sort((a, b) => order[a.due.kind] - order[b.due.kind] ||
+      logger.table([...items].sort((a, b) => order[a.due.kind] - order[b.due.kind] ||
         (a.due.kind === 'known' && b.due.kind === 'known' ? Date.parse(a.due.at) - Date.parse(b.due.at) : 0)
       ).map(item => ({
         courseName: item.courseName,
@@ -241,7 +242,7 @@ export async function reportAssignments(courses: readonly Course[], user: Curren
     }
     return nextUnlockAt;
   } catch (error) {
-    if (!signal.aborted) console.warn('[ssu-lms-helper]', 'ASSIGNMENTS',
+    if (!signal.aborted) logger.warn('ASSIGNMENTS',
       error instanceof LmsRequestError ? error.code : 'REQUEST_FAILED');
     if (!signal.aborted) onResult?.({ status: 'failed', items: [], checkedAt: Date.now(), fatal: true });
   } finally {

@@ -12,8 +12,10 @@ import { reportPendingVideos } from '../src/lms/pending-videos';
 import { reportPlannerNotes } from '../src/lms/planner';
 import { LmsRequestError } from '../src/lms/client';
 import page from '../entrypoints/lms.content';
+import { initializeDebugLogging } from '../src/debug-settings';
 
 vi.mock('wxt/utils/define-content-script', () => ({ defineContentScript: (definition: unknown) => definition }));
+vi.mock('../src/debug-settings', () => ({ initializeDebugLogging: vi.fn(async () => {}) }));
 vi.mock('../src/messaging/report-ready', () => ({ reportReady: vi.fn(async () => {}) }));
 vi.mock('../src/lms/current-user', () => ({
   reportCurrentUser: vi.fn(async () => ({ id: '42', loginId: 'fixture-login' })),
@@ -174,6 +176,18 @@ describe('common dashboard DOM', () => {
 });
 
 describe('shared page entrypoint', () => {
+  it('waits for debug settings before initial collection and ignores settings resolved after exit', async () => {
+    let release!: () => void;
+    vi.mocked(initializeDebugLogging).mockImplementationOnce(() => new Promise<void>(resolve => { release = resolve; }));
+    document.body.innerHTML = dashboard;
+    startPage();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(reportCurrentUser).not.toHaveBeenCalled();
+    expect(reportReady).not.toHaveBeenCalled();
+    controller.abort(); release();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(reportCurrentUser).not.toHaveBeenCalled();
+  });
   it('starts planner independently of terms and restarts it only on manual refresh', async () => {
     const signals: AbortSignal[] = [];
     vi.mocked(reportPlannerNotes).mockImplementation(async (_user, signal) => { signals.push(signal); return true; });
@@ -526,6 +540,7 @@ describe('shared page entrypoint', () => {
 
   it('replaces pending detection when locations change repeatedly', async () => {
     startPage();
+    await vi.advanceTimersByTimeAsync(0);
     window.dispatchEvent(new Event('wxt:locationchange'));
     window.dispatchEvent(new Event('wxt:locationchange'));
     expect(vi.getTimerCount()).toBe(1);

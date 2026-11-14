@@ -1,3 +1,4 @@
+import { logger } from '../logging';
 import { browser } from 'wxt/browser';
 import { isCanvasUrl, readyReplySchema, type ReadyMessage } from './ready';
 
@@ -25,12 +26,12 @@ export async function reportReady(): Promise<void> {
     if (!reply.success || !reply.data.ok || reply.data.requestId !== message.requestId) {
       const code = !reply.success ? 'INVALID_REPLY' :
         !reply.data.ok ? reply.data.error.code : 'REQUEST_ID_MISMATCH';
-      console.warn('[ssu-lms-helper]', type, location.pathname, 'READY_REJECTED', code);
+      logger.warn(type, code, 'READY_REJECTED', location.pathname);
       return;
     }
-    console.info('[ssu-lms-helper]', type, 'ACK', reply.data.data);
+    logger.info(type, 'ACK', reply.data.data);
   } catch {
-    console.warn('[ssu-lms-helper]', type, location.pathname, 'READY_UNAVAILABLE');
+    logger.warn(type, 'READY_UNAVAILABLE', location.pathname);
   } finally {
     if (timeout !== undefined) clearTimeout(timeout);
   }

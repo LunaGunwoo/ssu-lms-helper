@@ -1,0 +1,8 @@
+body { margin: 0; width: 280px; color: #273540; background: #fff; font: 13px/1.5 system-ui, sans-serif; }
+main { padding: 16px; }
+h1 { margin: 0 0 14px; font-size: 15px; }
+.debug-option { display: flex; align-items: center; justify-content: space-between; gap: 16px; cursor: pointer; }
+input { margin: 0; width: 17px; height: 17px; accent-color: #1688a2; cursor: pointer; }
+input:disabled { cursor: wait; }
+p { margin: 10px 0 0; color: #65717c; font-size: 12px; }
+[role="alert"] { color: #b42318; }

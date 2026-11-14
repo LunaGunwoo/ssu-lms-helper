@@ -54,7 +54,7 @@ it.each([
   sendMessage.mockResolvedValue(response);
   await reportReady();
   expect(console.warn).toHaveBeenCalledExactlyOnceWith(
-    '[ssu-lms-helper]', 'FRAME_READY', '/learningx/dashboard', 'READY_REJECTED', code,
+    '[ssu-lms-helper]', 'FRAME_READY', code, 'READY_REJECTED', '/learningx/dashboard',
   );
   expect(console.info).not.toHaveBeenCalled();
   expect(vi.getTimerCount()).toBe(0);
@@ -69,7 +69,7 @@ it('finishes a missing response after ten seconds and clears the timer', async (
   await vi.advanceTimersByTimeAsync(1);
   await pending;
   expect(console.warn).toHaveBeenCalledExactlyOnceWith(
-    '[ssu-lms-helper]', 'FRAME_READY', '/learningx/dashboard', 'READY_UNAVAILABLE',
+    '[ssu-lms-helper]', 'FRAME_READY', 'READY_UNAVAILABLE', '/learningx/dashboard',
   );
   expect(vi.getTimerCount()).toBe(0);
 });
@@ -78,7 +78,7 @@ it('handles a rejected send without logging the error detail and clears the time
   sendMessage.mockRejectedValue(new Error('Do not log this transport error detail'));
   await expect(reportReady()).resolves.toBeUndefined();
   expect(console.warn).toHaveBeenCalledExactlyOnceWith(
-    '[ssu-lms-helper]', 'FRAME_READY', '/learningx/dashboard', 'READY_UNAVAILABLE',
+    '[ssu-lms-helper]', 'FRAME_READY', 'READY_UNAVAILABLE', '/learningx/dashboard',
   );
   expect(console.info).not.toHaveBeenCalled();
   expect(vi.getTimerCount()).toBe(0);

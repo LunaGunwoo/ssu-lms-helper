@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getAssignments, getAssignmentState, reportAssignments, type Assignment, type AssignmentState } from '../src/lms/assignments';
 import { getRestrictedCourseIds } from '../src/lms/courses';
+import { setDebugEnabled } from '../src/logging';
 
 vi.mock('../src/lms/courses', () => ({ getRestrictedCourseIds: vi.fn() }));
 
@@ -33,6 +34,28 @@ function response(data: unknown, url = firstUrl, status = 200, link?: string): R
 
 const course = (id: number) => ({ id: String(id), termId: '100', name: 'Private course', ended: false });
 const emptySummary = { succeededCourses: 0, failedCourses: 0, restrictedCourses: 0, count: 0, displayedCount: 0, invalidItems: 0, unsupportedItems: 0, hiddenItems: 0, unknownItems: 0, accessCheck: 'AVAILABLE' };
+
+it('collects the same assignments in both modes without building normal-mode tables or mutating callback order', async () => {
+  fetchMock.mockImplementation(async input => String(input).includes('/profile') ?
+    response(profile, String(input)) : response([
+      { ...pendingAssignment(2, 10), due_at: '2026-11-01T00:00:00Z' },
+      { ...pendingAssignment(1, 10), due_at: '2026-10-30T00:00:00Z' },
+    ], String(input)));
+  const output = vi.fn();
+  const formatter = vi.spyOn(Intl, 'DateTimeFormat');
+  setDebugEnabled(false);
+  const first = await reportAssignments([course(10)], user, controller.signal, output);
+  const firstReport = output.mock.calls[0]![0];
+  const calls = fetchMock.mock.calls.map(call => call[0]);
+  expect(formatter).not.toHaveBeenCalled();
+  expect(console.info).not.toHaveBeenCalled(); expect(console.table).not.toHaveBeenCalled();
+  fetchMock.mockClear(); setDebugEnabled(true);
+  expect(await reportAssignments([course(10)], user, controller.signal, output)).toEqual(first);
+  expect(output.mock.calls[1]![0]).toEqual(firstReport);
+  expect(firstReport.items.map((item: Assignment) => item.id)).toEqual(['2', '1']);
+  expect(fetchMock.mock.calls.map(call => call[0])).toEqual(calls);
+  expect(console.table).toHaveBeenCalledOnce();
+});
 
 beforeEach(() => {
   vi.useFakeTimers();
