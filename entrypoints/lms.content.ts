@@ -1,6 +1,7 @@
 import { logger } from '../src/logging';
 import { createPanel } from '../src/ui/panel';
-import { emptySection, assignmentSection, videoSection, plannerSection, type PanelState } from '../src/ui/model';
+import { emptySection, assignmentSection, videoSection, plannerSection, type PanelState, type DetailLoader, type TaskRow } from '../src/ui/model';
+import { browser } from 'wxt/browser';
 import { defineContentScript } from 'wxt/utils/define-content-script';
 import { isDashboard, waitForDashboard } from '../src/dashboard';
 import { isCanvasUrl, PAGE_MATCHES } from '../src/messaging/ready';
@@ -10,8 +11,10 @@ import { LmsRequestError } from '../src/lms/client';
 import { readTermSelection } from '../src/term-selection';
 import { reportTermScope, type TermScope } from '../src/lms/terms';
 import { reportCourses } from '../src/lms/courses';
-import { reportAssignments } from '../src/lms/assignments';
+import { getAssignmentDetail, reportAssignments } from '../src/lms/assignments';
 import { reportPendingVideos } from '../src/lms/pending-videos';
+import { learningListLink, moduleItemLink, readVideoTools } from '../src/lms/source-links';
+import { createVideoResolver } from '../src/lms/video-links';
 import { startPlannerSession } from '../src/lms/planner-session';
 import { createTaskChecks, hasSavingChecks } from '../src/ui/task-checks';
 import { startPersonalSession } from '../src/personal/session';
@@ -37,10 +40,12 @@ export default defineContentScript({
     let personalUser = '';
     let personal: ReturnType<typeof startPersonalSession> | undefined;
     let planner: ReturnType<typeof startPlannerSession> | undefined;
+    let detailUser: CurrentUser | undefined;
     let state: PanelState = { busy: false, message: '', assignments: emptySection(), videos: emptySection() };
     const courseNames = new Map<string, string>();
-    const clearPlanner = () => { courseNames.clear(); state = { ...state, planner: emptySection() }; };
-    const paint = () => panel?.update(state);
+    const courseModes = new Map<string, boolean | undefined>();
+    const clearPlanner = () => { courseNames.clear(); courseModes.clear(); state = { ...state, planner: emptySection() }; };
+    const paint = () => panel?.update({ ...state, videoLinks: { courses: new Map(courseModes), ...readVideoTools(document) } });
     const reset = (message: string, busy = false) => { state = { ...state, busy, message, assignments: emptySection(busy ? 'loading' : 'idle'), videos: emptySection(busy ? 'loading' : 'idle') }; paint(); };
     const clearPersonal = () => { personalController?.abort(); personalUser = ''; personal = undefined; delete state.personal; delete state.termIds; };
     const checks = createTaskChecks(() => state, async command => {
@@ -51,15 +56,71 @@ export default defineContentScript({
       if (!personal || !command.record) throw new Error('ACCOUNT_CHANGED');
       return personal.setAndWait(command.record);
     }, value => { state = { ...state, checks: value }; paint(); });
-    const failAll = () => { stopCollection(); session?.abort(); clearPersonal(); clearPlanner(); checks.clear(); reset('사용자 정보를 확인하지 못했습니다. 새로고침으로 다시 확인해 주세요.'); };
+    const failAll = () => { detailUser = undefined; stopCollection(); session?.abort(); clearPersonal(); clearPlanner(); checks.clear(); reset('사용자 정보를 확인하지 못했습니다. 새로고침으로 다시 확인해 주세요.'); };
+    const loadDetail: DetailLoader = async (row, signal) => {
+      if (ctx.isInvalid || !detailUser || !session || session.signal.aborted || row.type !== '과제') throw new LmsRequestError('ACCOUNT_CHANGED');
+      const requestSignal = AbortSignal.any([signal, session.signal]);
+      const match = /^assignment:([1-9]\d*):([1-9]\d*)$/.exec(row.key);
+      if (!match || row.courseId && row.courseId !== match[1]) throw new LmsRequestError('INVALID_RESPONSE');
+      try { return await getAssignmentDetail(detailUser, match[1]!, match[2]!, requestSignal); }
+      catch (error) {
+        if (!requestSignal.aborted) {
+          const code = error instanceof LmsRequestError ? error.code : 'REQUEST_FAILED';
+          logger.warn('TASK_DETAIL', code);
+          if (code === 'ACCOUNT_CHANGED' || code === 'AUTH_REQUIRED') failAll();
+        }
+        throw error;
+      }
+    };
+    const openVideo = (row: TaskRow) => {
+      const resolver = videoResolver, collection = courseController;
+      if (row.type !== '동영상' || !row.courseId || ctx.isInvalid || !isDashboard(document) || !detailUser || !resolver || !collection || collection.signal.aborted || !session || session.signal.aborted || state.videoNavigation?.[row.key]?.status === 'loading') return;
+      const source = { key: row.key, courseId: row.courseId, type: row.type };
+      const signal = AbortSignal.any([collection.signal, session.signal, ctx.signal]);
+      const termIds = state.termIds?.join(',');
+      const isCurrent = () => {
+        const selection = readTermSelection(document);
+        return !signal.aborted && !ctx.isInvalid && isDashboard(document) && selection.status === 'SELECTED' && selection.ids.join(',') === termIds;
+      };
+      if (!isCurrent()) return;
+      const tools = readVideoTools(document);
+      const fallback = learningListLink(source.courseId, tools.moduleBuilderToolId);
+      state = { ...state, videoNavigation: { ...state.videoNavigation, [row.key]: { status: 'loading' } } }; paint();
+      void (async () => {
+        let href: string | null = null;
+        try {
+          if (courseModes.get(source.courseId) !== true) throw new LmsRequestError('INVALID_RESPONSE');
+          const target = await resolver(source, tools.moduleBuilderToolId);
+          if (!isCurrent()) return;
+          href = moduleItemLink(target.courseId, target.moduleItemId, target.toolId);
+          const reply = await browser.runtime.sendMessage({ type: 'OPEN_VIDEO', ...target });
+          if (!isCurrent()) return;
+          if (reply?.ok !== true) throw new LmsRequestError('REQUEST_FAILED');
+          const next = { ...state.videoNavigation }; delete next[row.key];
+          state = { ...state, videoNavigation: next }; paint();
+        } catch (error) {
+          if (!isCurrent()) return;
+          const code = error instanceof LmsRequestError ? error.code : 'REQUEST_FAILED';
+          logger.warn('VIDEO_LINK', code);
+          if (code === 'ACCOUNT_CHANGED' || code === 'AUTH_REQUIRED') { failAll(); return; }
+          state = { ...state, videoNavigation: { ...state.videoNavigation, [row.key]: {
+            status: 'failed', message: href ? '새 탭을 열지 못했습니다.' : '영상 링크를 확인하지 못했습니다.' + (fallback ? '' : ' 학습 목록 주소도 확인할 수 없습니다.'),
+            href: href ?? fallback, linkLabel: href ? '영상 열기' : '주차 학습 목록 열기',
+          } } }; paint();
+        }
+      })();
+    };
 
     let stopDetection = () => {};
     let courseController: AbortController | undefined;
+    let videoResolver: ReturnType<typeof createVideoResolver> | undefined;
     let unlockTimer: ReturnType<typeof setTimeout> | undefined;
     const stopCollection = () => {
       clearTimeout(unlockTimer);
       unlockTimer = undefined;
       courseController?.abort();
+      videoResolver = undefined;
+      delete state.videoNavigation;
     };
     ctx.signal.addEventListener('abort', () => { stopCollection(); session?.abort(); clearPersonal(); checks.clear(); panel?.remove(); }, { once: true });
     const onTermScope = (scope: TermScope, user: CurrentUser, automatic = false) => {
@@ -76,6 +137,7 @@ export default defineContentScript({
 
       courseController = new AbortController();
       const signal = courseController.signal;
+      videoResolver = createVideoResolver(user, signal);
       const isCurrentScope = () => {
         if (signal.aborted || ctx.isInvalid || !isDashboard(document)) return false;
         const selection = readTermSelection(document);
@@ -96,7 +158,7 @@ export default defineContentScript({
         if (signal.aborted) return;
         if (!courses) { reset('과목을 조회하지 못했습니다. 새로고침으로 다시 시도해 주세요.'); return; }
         if (isCurrentScope()) {
-          courses.forEach(course => courseNames.set(course.id, course.name));
+          courses.forEach(course => { courseNames.set(course.id, course.name); courseModes.set(course.id, course.usePureCanvas); });
           if (state.planner) state = { ...state, planner: { ...state.planner, rows: state.planner.rows.map(row => {
             const name = row.courseId && courseNames.get(row.courseId);
             return name ? { ...row, courseName: name } : row;
@@ -143,12 +205,14 @@ export default defineContentScript({
     const startSession = () => {
       if (ctx.isInvalid || !isDashboard(document) || hasSavingChecks(state)) return;
       stopCollection(); session?.abort(); session = new AbortController();
+      detailUser = undefined;
       const signal = session.signal;
       checks.clear(); planner = undefined; clearPlanner(); state = { ...state, planner: emptySection('loading') };
       reset('학습 정보를 조회하고 있습니다.', true);
       void reportCurrentUser(signal).then(user => {
         if (signal.aborted) return;
         if (!user) { failAll(); return; }
+        detailUser = user;
         planner = startPlannerSession(user, signal, result => {
           if (signal.aborted || ctx.isInvalid || !isDashboard(document)) return;
           if (result.fatal) { failAll(); return; }
@@ -171,7 +235,7 @@ export default defineContentScript({
         void reportReady();
         const generation = ++mountGeneration;
         void (async () => {
-          panel = await (panelPromise ??= createPanel(ctx, () => { if (!state.busy && !hasSavingChecks(state)) startSession(); }, (row, checked) => { if (!ctx.isInvalid && session && !session.signal.aborted) void checks.toggle(row, checked); }));
+          panel = await (panelPromise ??= createPanel(ctx, () => { if (!state.busy && !hasSavingChecks(state)) startSession(); }, (row, checked) => { if (!ctx.isInvalid && session && !session.signal.aborted) void checks.toggle(row, checked); }, loadDetail, openVideo));
           if (generation !== mountGeneration || ctx.isInvalid || !isDashboard(document)) return;
           panel.mount(); startSession();
         })().catch(() => { initialized = false; logger.warn('UI', 'UNAVAILABLE'); });

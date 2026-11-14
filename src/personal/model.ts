@@ -31,9 +31,6 @@ export const personalMessageSchema = z.discriminatedUnion('type', [
 export function sourceKey(key: string) {
   return btoa(String.fromCharCode(...new TextEncoder().encode(key))).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '');
 }
-export function sourceHref(s: PersonalSnapshot) {
-  return `https://canvas.ssu.ac.kr/courses/${s.courseId}` + (s.type === '과제' ? `/assignments/${s.key.split(':')[2]}` : '');
-}
 export async function accountKey(userId: string) {
   const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode('https://canvas.ssu.ac.kr\0' + userId));
   return Array.from(new Uint8Array(hash), b => b.toString(16).padStart(2, '0')).join('');

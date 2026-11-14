@@ -7,7 +7,10 @@ const coursesSchema = z.array(z.object({
   term_id: lmsIdSchema,
   name: z.string().trim().min(1),
   ended: z.boolean(),
-}).transform(course => ({ id: course.id, termId: course.term_id, name: course.name, ended: course.ended })));
+  use_purecanvas: z.unknown().optional(),
+}).transform(course => ({ id: course.id, termId: course.term_id, name: course.name, ended: course.ended,
+  ...(typeof course.use_purecanvas === 'boolean' ? { usePureCanvas: course.use_purecanvas } : {}),
+})));
 export type Course = z.infer<typeof coursesSchema>[number];
 
 export async function getCourses(termIds: readonly string[], signal: AbortSignal): Promise<Course[]> {

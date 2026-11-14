@@ -7,6 +7,7 @@ import { TodoPanel } from '../src/ui/panel';
 import { emptySection, sortedRows, plannerSection, personalRows, type PanelState, type TaskRow } from '../src/ui/model';
 import type { PlannerNote } from '../src/lms/planner';
 import { createTaskChecks } from '../src/ui/task-checks';
+import { personalRecordSchema } from '../src/personal/model';
 
 vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
 beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(now); vi.spyOn(document, 'hidden', 'get').mockReturnValue(false); });
@@ -14,7 +15,33 @@ afterEach(() => { document.body.innerHTML = ''; vi.restoreAllMocks(); vi.useReal
 const now = Date.parse('2026-11-03T00:00:00Z');
 const row: TaskRow = { key: 'assignment:1:2', courseName: 'Fixture course', title: '<img src=x onerror=alert(1)>', type: '과제', due: { kind: 'known', at: new Date(now).toISOString() }, href: 'https://canvas.ssu.ac.kr/courses/1/assignments/2', note: '제출 상태 확인 필요' };
 const state: PanelState = { busy: false, message: '', assignments: { status: 'confirmed', rows: [row], checkedAt: now }, videos: { status: 'confirmed', rows: [{ ...row, key: 'video:1', type: '동영상', title: 'Video', href: 'https://canvas.ssu.ac.kr/courses/1' }], checkedAt: now } };
-it('renders safe text, counts, original links and a disabled refresh while collecting', async () => {
+it('uses the same video action in both tabs, locks only the loading video and displays explicit fallback links', async () => {
+  const host = document.createElement('div'); const root = createRoot(host);
+  const openVideo = vi.fn(), change = vi.fn();
+  const video: TaskRow = { ...row, key: 'video:["1","0","0","101",true]', courseId: '1', termId: '10', type: '동영상', title: 'Fixture video', href: '', note: '' };
+  const record = personalRecordSchema.parse({ schemaVersion: 1, value: 'handled', mutationId: '550e8400-e29b-41d4-a716-446655440000', updatedAt: '2026-11-03T00:00:00Z', snapshot: { key: video.key, courseId: '1', termId: '10', courseName: video.courseName, title: video.title, type: '동영상', due: video.due } });
+  let latest: PanelState = { ...state, videos: { status: 'confirmed', rows: [video] }, personal: { status: 'saved', pending: 0, records: [] } };
+  const paint = async () => { await act(async () => root.render(<TodoPanel state={latest} refresh={() => {}} change={change} openVideo={openVideo} />)); };
+  await paint();
+  await act(async () => (host.querySelector('.video-trigger') as HTMLButtonElement).click());
+  expect(openVideo).toHaveBeenLastCalledWith(expect.objectContaining({ key: video.key }));
+  expect(host.querySelector('[role="dialog"]')).toBeNull();
+  latest = { ...latest, videoNavigation: { [video.key]: { status: 'loading' } } }; await paint();
+  expect((host.querySelector('.video-trigger') as HTMLButtonElement).disabled).toBe(true);
+  expect((host.querySelector('.refresh') as HTMLButtonElement).disabled).toBe(false);
+  expect([...host.querySelectorAll<HTMLInputElement>('input')].every(input => !input.disabled)).toBe(true);
+  expect(host.textContent).toContain('영상 링크 확인 중');
+  latest = { ...latest, personal: { status: 'saved', pending: 0, records: [record] } }; await paint();
+  await act(async () => (host.querySelectorAll('[role="tab"]')[1] as HTMLButtonElement).click());
+  expect((host.querySelector('.video-trigger') as HTMLButtonElement).disabled).toBe(true);
+  latest = { ...latest, videos: emptySection('confirmed'), videoNavigation: { [video.key]: { status: 'failed', message: '영상 링크를 확인하지 못했습니다.', href: 'https://canvas.ssu.ac.kr/courses/1/external_tools/90', linkLabel: '주차 학습 목록 열기' } } }; await paint();
+  expect(host.querySelector('[role="alert"] a')?.getAttribute('href')).toBe('https://canvas.ssu.ac.kr/courses/1/external_tools/90');
+  expect(host.querySelector('[role="alert"] a')?.getAttribute('target')).toBe('_blank');
+  await act(async () => (host.querySelector('.video-trigger') as HTMLButtonElement).click());
+  expect(openVideo).toHaveBeenCalledTimes(2); expect(openVideo).toHaveBeenLastCalledWith(expect.objectContaining({ key: video.key }));
+  await act(async () => root.unmount());
+});
+it('renders safe text, counts, detail triggers, the video link and a disabled refresh while collecting', async () => {
   const host = document.createElement('div'); document.body.append(host);
   const root = createRoot(host); const refresh = vi.fn();
   await act(async () => root.render(<TodoPanel state={state} refresh={refresh} />));
@@ -22,12 +49,13 @@ it('renders safe text, counts, original links and a disabled refresh while colle
   expect(host.textContent).toContain(row.title);
   expect(host.textContent).toContain('과제 1'); expect(host.textContent).toContain('동영상 1');
   const links = [...host.querySelectorAll('a')];
-  expect(links.map(a => a.href)).toEqual([row.href, 'https://canvas.ssu.ac.kr/courses/1']);
+  expect(links.map(a => a.href)).toEqual(['https://canvas.ssu.ac.kr/courses/1']);
   expect(host.querySelectorAll('th')).toHaveLength(2);
   expect(host.querySelector('i.assignment')?.getAttribute('aria-label')).toBe('과제');
   expect(host.querySelector('i.video')?.getAttribute('aria-label')).toBe('동영상');
   expect(host.querySelector('.task-list')?.getAttribute('tabindex')).toBe('0');
-  expect(links[0]?.textContent).toContain(row.title);
+  expect(host.querySelector('.task-trigger')?.textContent).toContain(row.title);
+  expect(host.querySelector('.task-trigger')?.getAttribute('aria-haspopup')).toBe('dialog');
   expect(host.querySelector('button')?.textContent).toBe('');
   expect(links.every(a => a.target === '_blank' && a.rel === 'noopener noreferrer')).toBe(true);
   await act(async () => host.querySelector('button')!.click()); expect(refresh).toHaveBeenCalledOnce();
@@ -170,7 +198,7 @@ it('renders the Canvas note icon and personal checkboxes without title links or 
   const latest = { ...state, planner, personal: { records: [], pending: 0, status: 'saved' as const } };
   await act(async () => root.render(<TodoPanel state={latest} refresh={() => {}} change={change} />));
   expect(host.querySelectorAll('tbody tr')).toHaveLength(4);
-  expect(host.querySelectorAll('a')).toHaveLength(2); expect(host.querySelectorAll('input')).toHaveLength(4);
+  expect(host.querySelectorAll('a')).toHaveLength(1); expect(host.querySelectorAll('input')).toHaveLength(4);
   expect(host.querySelectorAll('i.icon-note-light')).toHaveLength(2);
   expect(host.querySelector('input[aria-checked="mixed"]')?.hasAttribute('disabled')).toBe(true);
   expect(host.querySelectorAll('.planner-task')).toHaveLength(2);

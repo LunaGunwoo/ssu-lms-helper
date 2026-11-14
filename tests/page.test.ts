@@ -1,4 +1,6 @@
 import { createPanel } from '../src/ui/panel';
+const videoRuntime = vi.hoisted(() => ({ sendMessage: vi.fn() }));
+vi.mock('wxt/browser', () => ({ browser: { runtime: videoRuntime } }));
 vi.mock('../src/personal/session', () => ({ startPersonalSession: vi.fn(() => ({ sync: vi.fn(), set: vi.fn(), setAndWait: vi.fn(async () => ({ status: 'saved' })) })) }));
 vi.mock('../src/ui/panel', () => ({ createPanel: vi.fn(async () => ({ mount: vi.fn(), remove: vi.fn(), update: vi.fn(), connected: () => true })) }));
 // @vitest-environment happy-dom
@@ -12,13 +14,14 @@ import { reportPendingVideos } from '../src/lms/pending-videos';
 import { reportPlannerNotes } from '../src/lms/planner';
 import { startPlannerSession } from '../src/lms/planner-session';
 import { startPersonalSession } from '../src/personal/session';
-import type { TaskRow } from '../src/ui/model';
+import type { TaskRow, TaskDetail } from '../src/ui/model';
 vi.mock('../src/lms/planner-session', () => ({ startPlannerSession: vi.fn((user, signal, publish) => {
   void reportPlannerNotes(user, signal, publish).then(allowed => { if (!allowed && !signal.aborted) publish({ status: 'failed', items: [], checkedAt: Date.now(), fatal: true }); });
   return { refresh: vi.fn(), set: vi.fn() };
 }) }));
 import * as coursesApi from '../src/lms/courses';
 import * as assignmentsApi from '../src/lms/assignments';
+import * as modulesApi from '../src/lms/modules';
 import { LmsRequestError } from '../src/lms/client';
 import page from '../entrypoints/lms.content';
 import { initializeDebugLogging } from '../src/debug-settings';
@@ -42,6 +45,7 @@ let controller: AbortController;
 beforeEach(() => {
   vi.useFakeTimers();
   vi.clearAllMocks();
+  videoRuntime.sendMessage.mockReset().mockResolvedValue({ ok: true });
   vi.spyOn(console, 'table').mockImplementation(() => {});
   vi.mocked(reportPendingVideos).mockReset().mockResolvedValue(true);
   vi.mocked(reportPlannerNotes).mockReset().mockResolvedValue(true);
@@ -185,6 +189,93 @@ describe('common dashboard DOM', () => {
 });
 
 describe('shared page entrypoint', () => {
+  const videoRow: TaskRow = { key: 'video:["1","0","0","101",true]', courseId: '1', termId: '10', courseName: 'Fixture course', title: 'Fixture video', type: '동영상', due: { kind: 'none' }, href: '', note: '' };
+  const videoResult: modulesApi.VideoResult = { items: [{ id: '101', courseId: '1', title: 'Fixture video', due: { kind: 'none' }, unlock: { kind: 'none' }, published: true, accessAllowed: true, completed: false, completionDeterminable: true, attendanceStatus: 'none', mediaType: 'movie', moduleItemIds: ['1001'] }], invalidItems: 0, unsupportedItems: 0, unknownItems: 0 };
+  const startVideoPage = async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.spyOn(coursesApi, 'reportCourses').mockResolvedValue([{ id: '1', termId: '10', name: 'Fixture course', ended: false, usePureCanvas: true }]);
+    vi.spyOn(assignmentsApi, 'reportAssignments').mockResolvedValue(null);
+    document.body.innerHTML = '<div id="root" data-module_builder_tool_id="90"></div><header class="xndb-header"><div class="xndb-header-selected_term-wrap"><button class="xndb-header-selected_term-button" value="10"></button></div></header><main class="xn-main-section"></main>';
+    startPage(); await vi.advanceTimersByTimeAsync(0);
+    const scope = vi.mocked(reportTermScope).mock.calls.at(-1)![3]!;
+    scope({ status: 'CONFIRMED', ids: ['10'] }); await vi.advanceTimersByTimeAsync(0);
+    return { open: vi.mocked(createPanel).mock.calls.at(-1)![4]!, ui: await vi.mocked(createPanel).mock.results.at(-1)!.value, scope };
+  };
+  it('looks up a video only on click, blocks duplicate clicks, and caches across handled snapshots', async () => {
+    let finish!: (value: modulesApi.VideoResult) => void;
+    const read = vi.spyOn(modulesApi, 'getVideos').mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    const { open, ui } = await startVideoPage();
+    expect(read).not.toHaveBeenCalled();
+    open(videoRow); open(videoRow);
+    expect(ui.update.mock.calls.at(-1)![0].videoNavigation?.[videoRow.key]).toEqual({ status: 'loading' });
+    expect(read).toHaveBeenCalledOnce(); expect(videoRuntime.sendMessage).not.toHaveBeenCalled();
+    finish(videoResult); await vi.advanceTimersByTimeAsync(0);
+    expect(videoRuntime.sendMessage).toHaveBeenCalledExactlyOnceWith({ type: 'OPEN_VIDEO', courseId: '1', moduleItemId: '1001', toolId: '90' });
+    open({ ...videoRow, note: '마지막 확인 정보 · 현재 목록에서 확인되지 않음' }); await vi.advanceTimersByTimeAsync(0);
+    expect(read).toHaveBeenCalledOnce(); expect(videoRuntime.sendMessage).toHaveBeenCalledTimes(2);
+    expect(getCurrentUser).toHaveBeenCalledTimes(2);
+  });
+  it('offers a learning-list fallback on lookup failure and a direct link on tab failure, allowing explicit retries', async () => {
+    const read = vi.spyOn(modulesApi, 'getVideos').mockRejectedValueOnce(new LmsRequestError('REQUEST_FAILED')).mockResolvedValue(videoResult);
+    const { open, ui } = await startVideoPage();
+    open(videoRow); await vi.advanceTimersByTimeAsync(0);
+    expect(videoRuntime.sendMessage).not.toHaveBeenCalled();
+    expect(ui.update.mock.calls.at(-1)![0].videoNavigation?.[videoRow.key]).toMatchObject({ status: 'failed', href: 'https://canvas.ssu.ac.kr/courses/1/external_tools/90', linkLabel: '주차 학습 목록 열기' });
+    videoRuntime.sendMessage.mockResolvedValueOnce({ ok: false });
+    open(videoRow); await vi.advanceTimersByTimeAsync(0);
+    expect(ui.update.mock.calls.at(-1)![0].videoNavigation?.[videoRow.key]).toMatchObject({ status: 'failed', href: expect.stringContaining('/courses/1/modules/items/1001?'), linkLabel: '영상 열기' });
+    open(videoRow); await vi.advanceTimersByTimeAsync(0);
+    expect(read).toHaveBeenCalledTimes(2); expect(videoRuntime.sendMessage).toHaveBeenCalledTimes(2);
+    expect(ui.update.mock.calls.at(-1)![0].videoNavigation?.[videoRow.key]).toBeUndefined();
+  });
+  it.each(['scope', 'refresh', 'exit'] as const)('does not open or publish a delayed video after %s', async scenario => {
+    let finish!: (value: modulesApi.VideoResult) => void;
+    const read = vi.spyOn(modulesApi, 'getVideos').mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    const { open, ui, scope } = await startVideoPage();
+    open(videoRow);
+    const signal = read.mock.calls[0]![1];
+    if (scenario === 'scope') scope({ status: 'NONE', ids: [] });
+    else if (scenario === 'refresh') vi.mocked(createPanel).mock.calls.at(-1)![1]();
+    else controller.abort();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(signal.aborted).toBe(true);
+    const paints = ui.update.mock.calls.length;
+    finish(videoResult); await vi.advanceTimersByTimeAsync(0);
+    expect(videoRuntime.sendMessage).not.toHaveBeenCalled(); expect(ui.update).toHaveBeenCalledTimes(paints);
+  });
+  it('terminates the session rather than opening a link after an account change', async () => {
+    vi.spyOn(modulesApi, 'getVideos').mockResolvedValue(videoResult);
+    const { open, ui } = await startVideoPage();
+    vi.mocked(getCurrentUser).mockResolvedValueOnce({ id: '43', loginId: 'other' });
+    open(videoRow); await vi.advanceTimersByTimeAsync(0);
+    expect(videoRuntime.sendMessage).not.toHaveBeenCalled();
+    expect(ui.update.mock.calls.at(-1)![0].message).toContain('사용자 정보');
+    expect(ui.update.mock.calls.at(-1)![0].videoNavigation).toBeUndefined();
+  });
+  it('checks the live term DOM before opening, including the term-selection debounce window', async () => {
+    let finish!: (value: modulesApi.VideoResult) => void;
+    vi.spyOn(modulesApi, 'getVideos').mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    const { open } = await startVideoPage();
+    open(videoRow);
+    document.querySelector('.xndb-header-selected_term-button')!.setAttribute('value', '11');
+    finish(videoResult); await vi.advanceTimersByTimeAsync(0);
+    expect(videoRuntime.sendMessage).not.toHaveBeenCalled();
+  });
+  it('binds detail reads to the current account and isolates an inaccessible assignment', async () => {
+    const detail = { title: 'Fixture', due: { kind: 'none' }, restricted: false, body: { kind: 'html', value: '<p>Fixture body</p>' } } satisfies TaskDetail;
+    const read = vi.spyOn(assignmentsApi, 'getAssignmentDetail').mockResolvedValueOnce(detail).mockRejectedValueOnce(new LmsRequestError('REQUEST_FAILED', 403)).mockRejectedValueOnce(new LmsRequestError('ACCOUNT_CHANGED'));
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    document.body.innerHTML = dashboard; startPage(); await vi.advanceTimersByTimeAsync(0);
+    const load = vi.mocked(createPanel).mock.calls.at(-1)![3]!;
+    const row: TaskRow = { key: 'assignment:1:2', courseId: '1', courseName: 'Fixture', title: 'Fixture task', type: '과제', due: { kind: 'none' }, href: 'https://canvas.ssu.ac.kr/courses/1/assignments/2', note: '' };
+    expect(await load(row, new AbortController().signal)).toEqual(detail);
+    expect(read).toHaveBeenLastCalledWith({ id: '42', loginId: 'fixture-login' }, '1', '2', expect.any(AbortSignal));
+    await expect(load(row, new AbortController().signal)).rejects.toMatchObject({ status: 403 });
+    const ui = await vi.mocked(createPanel).mock.results.at(-1)!.value;
+    expect(ui.update.mock.calls.at(-1)![0].message).not.toContain('사용자 정보');
+    await expect(load(row, new AbortController().signal)).rejects.toMatchObject({ code: 'ACCOUNT_CHANGED' });
+    expect(ui.update.mock.calls.at(-1)![0]).toMatchObject({ busy: false, message: expect.stringContaining('사용자 정보'), planner: { status: 'idle', rows: [] } });
+  });
   it('waits for debug settings before initial collection and ignores settings resolved after exit', async () => {
     let release!: () => void;
     vi.mocked(initializeDebugLogging).mockImplementationOnce(() => new Promise<void>(resolve => { release = resolve; }));
@@ -257,6 +348,8 @@ describe('shared page entrypoint', () => {
     vi.spyOn(coursesApi, 'reportCourses').mockImplementationOnce(() => new Promise(resolve => { resolveCourses = resolve; }));
     vi.spyOn(assignmentsApi, 'reportAssignments').mockResolvedValue(null);
     document.body.innerHTML = '<header class="xndb-header"><div class="xndb-header-selected_term-wrap"><button class="xndb-header-selected_term-button" value="10"></button></div></header><main class="xn-main-section"></main>';
+    const lmsRoot = document.createElement('div'); lmsRoot.id = 'root';
+    lmsRoot.setAttribute('data-course_builder_tool_id', '70'); lmsRoot.setAttribute('data-module_builder_tool_id', '90'); document.body.append(lmsRoot);
     startPage();
     await vi.advanceTimersByTimeAsync(0);
     const ui = await vi.mocked(createPanel).mock.results.at(-1)!.value;
@@ -265,9 +358,10 @@ describe('shared page entrypoint', () => {
     const scopeChanged = vi.mocked(reportTermScope).mock.calls.at(-1)![3]!;
     scopeChanged({ status: 'CONFIRMED', ids: ['10'] });
     expect(ui.update).toHaveBeenLastCalledWith(expect.objectContaining({ planner: expect.objectContaining({ rows: [expect.objectContaining({ courseName: '과목 101 (과목명 확인 필요)' })] }) }));
-    resolveCourses([{ id: '101', termId: '10', name: 'Resolved fixture course', ended: false }]);
+    resolveCourses([{ id: '101', termId: '10', name: 'Resolved fixture course', ended: false, usePureCanvas: true }]);
     await vi.advanceTimersByTimeAsync(0);
     expect(ui.update).toHaveBeenLastCalledWith(expect.objectContaining({ busy: false, planner: expect.objectContaining({ rows: [expect.objectContaining({ courseName: 'Resolved fixture course' })] }) }));
+    expect(ui.update.mock.calls.at(-1)![0].videoLinks).toEqual({ courses: new Map([['101', true]]), courseBuilderToolId: '70', moduleBuilderToolId: '90' });
     scopeChanged({ status: 'NONE', ids: [] });
     expect(ui.update).toHaveBeenLastCalledWith(expect.objectContaining({ termIds: [], planner: expect.objectContaining({ rows: [expect.objectContaining({ key: 'planner:1' })] }) }));
     expect(reportPlannerNotes).toHaveBeenCalledOnce(); expect(coursesApi.reportCourses).toHaveBeenCalledOnce();

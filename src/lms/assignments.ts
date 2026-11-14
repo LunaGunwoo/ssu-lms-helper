@@ -43,6 +43,33 @@ const assignmentSchema = z.object({
 }));
 export type Assignment = z.infer<typeof assignmentSchema>;
 export type AssignmentDisplay = Assignment & { courseName: string; officialState: AssignmentState };
+const assignmentDetailSchema = z.object({
+  id: lmsIdSchema, course_id: lmsIdSchema, name: z.string().trim().min(1), due_at: dateSchema,
+  description: z.string().nullable().optional(), locked_for_user: booleanSchema,
+});
+export async function getAssignmentDetail(user: CurrentUser, courseId: string, assignmentId: string, signal: AbortSignal) {
+  const course = lmsIdSchema.safeParse(courseId), assignment = lmsIdSchema.safeParse(assignmentId);
+  if (!course.success || !assignment.success) throw new LmsRequestError('INVALID_RESPONSE');
+  const pathname = `/api/v1/courses/${course.data}/assignments/${assignment.data}`;
+  let data: unknown, failure: unknown;
+  try { const page = await getJsonPage(pathname, signal); canvasPageUrl(page.url, 'https://canvas.ssu.ac.kr', pathname); data = page.data; }
+  catch (error) { failure = error; }
+  signal.throwIfAborted();
+  let current: CurrentUser;
+  try { current = await getCurrentUser(signal); }
+  catch { signal.throwIfAborted(); throw new LmsRequestError('AUTH_REQUIRED'); }
+  signal.throwIfAborted();
+  if (current.id !== user.id || current.loginId !== user.loginId) throw new LmsRequestError('ACCOUNT_CHANGED');
+  if (failure) {
+    // An authenticated user's forbidden assignment must not terminate the account session.
+    if (failure instanceof LmsRequestError && failure.code === 'AUTH_REQUIRED') throw new LmsRequestError('REQUEST_FAILED', failure.status);
+    throw failure;
+  }
+  const parsed = assignmentDetailSchema.safeParse(data);
+  if (!parsed.success || parsed.data.id !== assignment.data || parsed.data.course_id !== course.data || parsed.data.description === undefined && parsed.data.locked_for_user !== true) throw new LmsRequestError('INVALID_RESPONSE');
+  return { title: parsed.data.name, due: parsed.data.due_at, restricted: parsed.data.locked_for_user === true,
+    body: { kind: 'html' as const, value: parsed.data.locked_for_user === true ? '' : parsed.data.description ?? '' } };
+}
 export type AssignmentState = 'excused' | 'resubmit_required' | 'submitted' | 'review_required' | 'incomplete' | 'unknown';
 export type AssignmentResult = {
   items: Assignment[];

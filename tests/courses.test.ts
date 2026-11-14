@@ -51,6 +51,16 @@ it('does not broaden an empty selection or send malformed term IDs', async () =>
   expect(fetchMock).not.toHaveBeenCalled();
 });
 
+it('preserves explicit course modes without treating missing or malformed flags as false', async () => {
+  const base = { term_id: 10, name: 'Fixture course', ended: false };
+  fetchMock.mockResolvedValue(response([
+    { ...base, id: 1, use_purecanvas: true }, { ...base, id: 2, use_purecanvas: false },
+    { ...base, id: 3 }, { ...base, id: 4, use_purecanvas: 'false' },
+  ]));
+  const courses = await getCourses(['10'], controller.signal);
+  expect(courses.map(course => course.usePureCanvas)).toEqual([true, false, undefined, undefined]);
+});
+
 it.each([
   { data: { courses: [] } },
   { data: [{ id: 101, term_id: 10, name: 'Course A', ended: false }, { id: 102, term_id: 10, name: 'Course B' }] },

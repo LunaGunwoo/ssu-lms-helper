@@ -3,11 +3,16 @@ import { defineBackground } from 'wxt/utils/define-background';
 import { handleReadyMessage } from '../src/messaging/ready';
 import { isCanvasUrl } from '../src/messaging/ready';
 import { PersonalWorker } from '../src/personal/worker';
+import { handleOpenVideo } from '../src/messaging/open-video';
 
 export default defineBackground(() => {
   const personal = new PersonalWorker();
   const peers = new Map<string, { tab: number; frame: number; user: unknown }>();
   browser.runtime.onMessage.addListener((message: unknown, sender, sendResponse) => {
+    if (typeof message === 'object' && message !== null && 'type' in message && message.type === 'OPEN_VIDEO') {
+      void handleOpenVideo(message, sender, browser.runtime.id, options => browser.tabs.create(options)).then(sendResponse);
+      return true;
+    }
     if (typeof message === 'object' && message !== null && 'type' in message && String(message.type).startsWith('PERSONAL_')) {
       if (sender.id !== browser.runtime.id || !sender.url || !isCanvasUrl(sender.url) || sender.tab?.id === undefined || sender.frameId === undefined) { sendResponse({ ok: false }); return; }
       const peer = { tab: sender.tab.id, frame: sender.frameId, user: 'user' in message ? message.user : null };

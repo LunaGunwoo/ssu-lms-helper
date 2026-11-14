@@ -3,7 +3,7 @@ import { createTaskChecks, hasSavingChecks, taskCheckState, type CheckCommand, t
 import { emptySection, personalRows, type PanelState, type TaskRow } from '../src/ui/model';
 
 const row: TaskRow = { key: 'assignment:1:2', courseId: '1', termId: '10', courseName: 'Fixture', title: 'Fixture task', type: '과제', href: 'https://canvas.ssu.ac.kr/courses/1/assignments/2', due: { kind: 'none' }, note: '' };
-const note: TaskRow = { key: 'planner:3', courseName: '공통', title: 'Fixture note', type: '개인', markedComplete: false, due: { kind: 'none' }, note: '' };
+const note: TaskRow = { key: 'planner:3', courseName: '공통', title: 'Fixture note', type: '개인', markedComplete: false, details: '', due: { kind: 'none' }, note: '' };
 function setup() {
   let state: PanelState = { busy: false, message: '', assignments: { status: 'confirmed', rows: [row] }, videos: emptySection('confirmed'), planner: { status: 'confirmed', rows: [note] }, personal: { records: [], pending: 0, status: 'saved' } };
   const pending: { command: CheckCommand; resolve: (result: CheckResult) => void; reject: (error: Error) => void }[] = [];
