@@ -48,7 +48,7 @@ export async function getJsonPage(
   return requestJsonPage(path, signal, headers);
 }
 
-// Only the UUID probe endpoint can use the write-capable transport.
+// Write entry points are restricted to personal records and planner-note overrides.
 export async function requestProbeJson(id: string, method: 'GET' | 'PUT' | 'DELETE', signal: AbortSignal, data?: unknown): Promise<unknown> {
   if (!z.uuid().safeParse(id).success || !['GET', 'PUT', 'DELETE'].includes(method)) throw new LmsRequestError('INVALID_RESPONSE');
   const path = `/api/v1/users/self/custom_data/ssu_lms_todo/v1/probes/${id}?ns=app.ssu-lms-todo`;
@@ -60,15 +60,28 @@ export async function requestSourceJson(key: string | null, method: 'GET' | 'PUT
   return requestCustomJson(`/api/v1/users/self/custom_data/ssu_lms_todo/v1/source${key === null ? '' : '/' + key + '/state'}?ns=app.ssu-lms-todo`, method, signal, data);
 }
 
+function csrfToken(): string {
+  try {
+    const cookie = document.cookie.split(';').map(part => part.trim()).find(part => part.startsWith('_csrf_token='));
+    const token = decodeURIComponent(cookie?.slice('_csrf_token='.length) ?? '');
+    if (token.trim()) return token;
+  } catch { /* A malformed token requires authentication again. */ }
+  throw new LmsRequestError('AUTH_REQUIRED');
+}
+
+export async function requestPlannerNoteOverride(overrideId: string | null, noteId: string, markedComplete: boolean, dismissed: boolean, signal: AbortSignal): Promise<unknown> {
+  if ((overrideId !== null && !lmsIdSchema.safeParse(overrideId).success) || !lmsIdSchema.safeParse(noteId).success || typeof markedComplete !== 'boolean' || typeof dismissed !== 'boolean') throw new LmsRequestError('INVALID_RESPONSE');
+  const path = `/api/v1/planner/overrides${overrideId === null ? '' : '/' + overrideId}`;
+  const body = { marked_complete: markedComplete, dismissed, ...(overrideId === null ? { plannable_type: 'planner_note', plannable_id: noteId } : {}) };
+  return (await requestJsonPage(path, signal, { Accept: 'application/json', 'X-Requested-With': 'XMLHttpRequest', 'X-CSRF-Token': csrfToken(), 'Content-Type': 'application/json' }, {
+    method: overrideId === null ? 'POST' : 'PUT', body: JSON.stringify(body),
+  })).data;
+}
+
 async function requestCustomJson(path: string, method: 'GET' | 'PUT' | 'DELETE', signal: AbortSignal, data?: unknown): Promise<unknown> {
   const headers: Record<string, string> = { Accept: 'application/json', 'X-Requested-With': 'XMLHttpRequest' };
   if (method !== 'GET') {
-    try {
-      const cookie = document.cookie.split(';').map(part => part.trim()).find(part => part.startsWith('_csrf_token='));
-      const token = decodeURIComponent(cookie?.slice('_csrf_token='.length) ?? '');
-      if (!token.trim()) throw new Error();
-      headers['X-CSRF-Token'] = token;
-    } catch { throw new LmsRequestError('AUTH_REQUIRED'); }
+    headers['X-CSRF-Token'] = csrfToken();
   }
   if (method === 'PUT') headers['Content-Type'] = 'application/json';
   const result = await requestJsonPage(path, signal, headers, {
@@ -79,7 +92,7 @@ async function requestCustomJson(path: string, method: 'GET' | 'PUT' | 'DELETE',
 
 async function requestJsonPage(
   path: string, signal: AbortSignal, headers: Record<string, string>,
-  probe?: { method: 'GET' | 'PUT' | 'DELETE'; body?: string },
+  probe?: { method: 'GET' | 'POST' | 'PUT' | 'DELETE'; body?: string },
 ): Promise<{ data: unknown; url: string; link: string | null }> {
   signal.throwIfAborted();
   const url = new URL(path, 'https://canvas.ssu.ac.kr');

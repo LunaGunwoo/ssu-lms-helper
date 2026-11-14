@@ -3,10 +3,13 @@ import type { PendingVideo } from '../lms/pending-videos';
 import type { CollectionReport } from '../lms/report';
 import type { PersonalView } from '../personal/model';
 import { sourceHref } from '../personal/model';
+import type { PlannerNote } from '../lms/planner';
+import { taskCheckState, type CheckOperations } from './task-checks';
 
-export type TaskRow = { key: string; courseId?: string; termId?: string; courseName: string; title: string; type: '과제' | '동영상'; due: PendingVideo['due']; href: string; note: string };
+export type TaskRow = { key: string; courseId?: string; termId?: string; courseName: string; title: string; due: PendingVideo['due']; note: string } &
+  ({ type: '과제' | '동영상'; href: string } | { type: '개인'; markedComplete: boolean | null; href?: never });
 export type Section = { status: 'loading' | 'idle' | 'confirmed' | 'partial' | 'failed'; rows: TaskRow[]; checkedAt?: number };
-export type PanelState = { busy: boolean; message: string; assignments: Section; videos: Section; personal?: PersonalView; termIds?: string[] };
+export type PanelState = { busy: boolean; message: string; assignments: Section; videos: Section; planner?: Section; personal?: PersonalView; termIds?: string[]; checks?: CheckOperations };
 export const emptySection = (status: Section['status'] = 'idle'): Section => ({ status, rows: [] });
 export function assignmentSection(report: CollectionReport<AssignmentDisplay>): Section {
   return { status: report.status, checkedAt: report.checkedAt, rows: report.items.map(item => ({
@@ -23,16 +26,29 @@ export function videoSection(report: CollectionReport<PendingVideo>): Section {
   })) };
 }
 const order = { known: 0, none: 1, unknown: 2 };
+export function plannerSection(report: CollectionReport<PlannerNote>, courseNames: ReadonlyMap<string, string>): Section {
+  return { status: report.status, checkedAt: report.checkedAt, rows: report.items.map(item => ({
+    key: `planner:${item.id}`, ...(item.courseId ? { courseId: item.courseId } : {}), type: '개인',
+    courseName: item.courseId === null ? '공통' : courseNames.get(item.courseId) ?? `과목 ${item.courseId} (과목명 확인 필요)`,
+    title: item.title, due: item.due, markedComplete: item.markedComplete,
+    note: item.markedComplete === null ? '완료 여부 확인 필요' : '',
+  })) };
+}
 export function personalRows(state: PanelState) {
   const current = sortedRows(state);
   const records = state.personal?.records.filter(r => r.value === 'handled' && (!state.termIds || state.termIds.includes(r.snapshot.termId))) ?? [];
-  const handledKeys = new Set(records.map(r => r.snapshot.key));
-  const handled: TaskRow[] = records.map(r => current.find(row => row.key === r.snapshot.key) ?? { ...r.snapshot, href: sourceHref(r.snapshot), note: '마지막 확인 정보 · 현재 목록에서 확인되지 않음' });
-  return { todo: current.filter(row => !handledKeys.has(row.key)), handled: sortedRows({ ...state, assignments: { status: 'confirmed', rows: handled }, videos: emptySection() }) };
+  const candidates = sortRows([...current, ...records.filter(record => !current.some(row => row.key === record.snapshot.key)).map(record => ({ ...record.snapshot, href: sourceHref(record.snapshot), note: '마지막 확인 정보 · 현재 목록에서 확인되지 않음' }))]);
+  return {
+    todo: candidates.filter(row => taskCheckState(row, state).checked !== true),
+    handled: candidates.filter(row => taskCheckState(row, state).checked === true),
+  };
 }
 const collator = new Intl.Collator('ko');
 export function sortedRows(state: PanelState) {
-  return [...state.assignments.rows, ...state.videos.rows].sort((a, b) => order[a.due.kind] - order[b.due.kind] ||
+  return sortRows([...state.assignments.rows, ...state.videos.rows, ...(state.planner?.rows ?? [])]);
+}
+function sortRows(rows: TaskRow[]) {
+  return rows.sort((a, b) => order[a.due.kind] - order[b.due.kind] ||
     (a.due.kind === 'known' && b.due.kind === 'known' ? Date.parse(a.due.at) - Date.parse(b.due.at) : 0) ||
     collator.compare(a.courseName, b.courseName) || collator.compare(a.title, b.title) || a.key.localeCompare(b.key));
 }

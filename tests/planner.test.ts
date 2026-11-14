@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { getPlannerNotes, reportPlannerNotes } from '../src/lms/planner';
+import { getPlannerNotes, reportPlannerNotes, setPlannerNoteCompletion } from '../src/lms/planner';
 import { setDebugEnabled } from '../src/logging';
 
 const origin = 'https://canvas.ssu.ac.kr';
@@ -25,6 +25,15 @@ it('keeps planner collection active without tables in normal mode and retains mi
   setDebugEnabled(false); serve({});
   expect(await reportPlannerNotes(user, controller.signal)).toBe(true);
   expect(console.warn).toHaveBeenLastCalledWith('[ssu-lms-helper]', 'PLANNER_NOTES', 'INVALID_RESPONSE');
+});
+
+it.each(['confirmed', 'partial', 'failed'] as const)('reports %s to the GUI even when debug is off', async status => {
+  serve(status === 'failed' ? {} : [note()], status === 'partial' ? {} : []);
+  setDebugEnabled(false);
+  const publish = vi.fn();
+  expect(await reportPlannerNotes(user, controller.signal, publish)).toBe(true);
+  expect(publish).toHaveBeenCalledExactlyOnceWith({ status, checkedAt: expect.any(Number), items: status === 'failed' ? [] : [expect.objectContaining({ id: '1', markedComplete: status === 'partial' ? null : false })] });
+  expect(console.table).not.toHaveBeenCalled();
 });
 
 function response(data: unknown, url: string, status = 200, link?: string) {
@@ -144,7 +153,9 @@ it.each(['note-owner', 'override-owner', 'profile-id', 'profile-login', 'profile
     }, url, scenario === 'profile-failed' ? 503 : 200));
     return normal(input, init);
   });
-  expect(await reportPlannerNotes(user, controller.signal)).toBe(false);
+  const publish = vi.fn();
+  expect(await reportPlannerNotes(user, controller.signal, publish)).toBe(false);
+  expect(publish).toHaveBeenCalledExactlyOnceWith({ status: 'failed', items: [], checkedAt: expect.any(Number), fatal: true });
   expect(console.table).not.toHaveBeenCalled();
 });
 
@@ -188,11 +199,52 @@ it('does not publish if cancelled during the final profile check', async () => {
   fetchMock.mockImplementation((input, init) => String(input).includes('/profile') ? new Promise(resolve => {
     release = () => resolve(response({ id: 42, login_id: user.loginId }, String(input)));
   }) : normal(input, init));
-  const pending = reportPlannerNotes(user, controller.signal);
+  const publish = vi.fn();
+  const pending = reportPlannerNotes(user, controller.signal, publish);
   await vi.advanceTimersByTimeAsync(0);
   controller.abort();
   release();
   expect(await pending).toBe(false);
+  expect(publish).not.toHaveBeenCalled();
   expect(console.table).not.toHaveBeenCalled();
   expect(console.warn).not.toHaveBeenCalled();
+});
+
+it.each([false, true])('creates or updates only a note override with CSRF and preserves dismissed: existing=%s', async existing => {
+  serve([note()], existing ? [{ ...override(), id: 77, dismissed: false }] : []);
+  const input = (await getPlannerNotes(user, controller.signal)).items[0]!;
+  vi.stubGlobal('document', { cookie: '_csrf_token=fixture%2Bcsrf' }); fetchMock.mockClear();
+  fetchMock.mockImplementation(async (input, init) => {
+    const url = String(input);
+    const data = url.endsWith('/profile') ? { id: 42, login_id: user.loginId } :
+      { ...override(), id: 77, dismissed: true, marked_complete: init?.method ? !existing : true };
+    return response(data, url);
+  });
+  const result = await setPlannerNoteCompletion(user, input, !existing, controller.signal);
+  expect(result).toMatchObject({ markedComplete: !existing, override: { id: '77', dismissed: true } });
+  const writes = fetchMock.mock.calls.filter(([, init]) => init?.method);
+  expect(writes).toHaveLength(1);
+  expect(writes[0]![0]).toBe(origin + '/api/v1/planner/overrides' + (existing ? '/77' : ''));
+  expect(writes[0]![1]).toMatchObject({ method: existing ? 'PUT' : 'POST', redirect: 'error', credentials: 'same-origin', headers: expect.objectContaining({ 'X-CSRF-Token': 'fixture+csrf' }) });
+  expect(JSON.parse(writes[0]![1]!.body as string)).toEqual({ marked_complete: !existing, dismissed: existing, ...(!existing ? { plannable_type: 'planner_note', plannable_id: '1' } : {}) });
+  expect(fetchMock.mock.calls.filter(([url]) => String(url).endsWith('/profile'))).toHaveLength(2);
+});
+it.each(['csrf', 'account', 'account-after', 'owner', 'wrong-type', 'unknown', 'bad-response', 'timeout', 'conflict'] as const)('rejects unsafe or unconfirmed note writes: %s', async scenario => {
+  serve([note()], scenario === 'conflict' ? [] : [{ ...override(), id: 77 }]);
+  const input = (await getPlannerNotes(user, controller.signal)).items[0]!;
+  if (scenario === 'unknown') input.markedComplete = null;
+  vi.stubGlobal('document', { cookie: scenario === 'csrf' ? '' : '_csrf_token=fixture' }); fetchMock.mockClear();
+  let profiles = 0;
+  fetchMock.mockImplementation(async (input, init) => {
+    const url = String(input);
+    if (url.endsWith('/profile')) return response({ id: scenario === 'account' || scenario === 'account-after' && ++profiles === 2 ? 43 : 42, login_id: user.loginId }, url);
+    if (init?.method && scenario === 'timeout') return new Promise((_, reject) => init.signal!.addEventListener('abort', () => reject(new Error('abort')), { once: true }));
+    return response({ ...override(), id: 77, user_id: scenario === 'owner' ? 43 : 42,
+      plannable_type: scenario === 'wrong-type' ? 'assignment' : 'planner_note', marked_complete: scenario === 'bad-response' ? true : false }, url, init?.method && scenario === 'conflict' ? 400 : 200);
+  });
+  const saving = setPlannerNoteCompletion(user, input, false, controller.signal);
+  const rejected = expect(saving).rejects.toMatchObject({ code: ['csrf'].includes(scenario) ? 'AUTH_REQUIRED' : ['account', 'account-after', 'owner'].includes(scenario) ? 'ACCOUNT_CHANGED' : scenario === 'timeout' ? 'REQUEST_TIMEOUT' : scenario === 'conflict' ? 'REQUEST_FAILED' : 'INVALID_RESPONSE' });
+  if (scenario === 'timeout') await vi.advanceTimersByTimeAsync(15_000);
+  await rejected;
+  expect(fetchMock.mock.calls.filter(([, init]) => init?.method)).toHaveLength(['bad-response', 'timeout', 'account-after', 'conflict'].includes(scenario) ? 1 : 0);
 });

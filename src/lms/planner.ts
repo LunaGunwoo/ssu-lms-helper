@@ -1,8 +1,9 @@
 import { logger } from '../logging';
 import { z } from 'zod';
-import { canvasPageUrl, getJsonPage, lmsIdSchema, LmsRequestError, nextCanvasPage } from './client';
+import { canvasPageUrl, getJsonPage, lmsIdSchema, LmsRequestError, nextCanvasPage, requestPlannerNoteOverride } from './client';
 import { getCurrentUser, type CurrentUser } from './current-user';
 import { dateSchema } from './values';
+import type { CollectionReport } from './report';
 
 const noteSchema = z.object({
   id: lmsIdSchema,
@@ -20,10 +21,10 @@ const ownerSchema = z.object({ user_id: lmsIdSchema });
 const typeSchema = z.object({ plannable_type: z.string() });
 const overrideSchema = z.object({
   id: lmsIdSchema, user_id: lmsIdSchema, plannable_id: lmsIdSchema,
-  marked_complete: z.boolean(), workflow_state: z.literal('active'),
+  marked_complete: z.boolean(), dismissed: z.boolean(), workflow_state: z.literal('active'),
   deleted_at: z.null().optional(),
 });
-export type PlannerNote = z.infer<typeof noteSchema> & { markedComplete: boolean | null };
+export type PlannerNote = z.infer<typeof noteSchema> & { markedComplete: boolean | null; override: { id: string; dismissed: boolean } | null };
 export type PlannerNotesResult = {
   items: PlannerNote[];
   invalidItems: number;
@@ -65,6 +66,7 @@ export async function getPlannerNotes(user: CurrentUser, signal: AbortSignal): P
   if (notes.status === 'rejected') throw notes.reason;
   const result: PlannerNotesResult = { items: [], invalidItems: 0, invalidOverrides: 0 };
   const completed = new Map<string, boolean>();
+  const metadata = new Map<string, PlannerNote['override']>();
   if (overrides.status === 'rejected') {
     result.overrideError = overrides.reason instanceof LmsRequestError ? overrides.reason.code : 'REQUEST_FAILED';
   } else {
@@ -80,6 +82,7 @@ export async function getPlannerNotes(user: CurrentUser, signal: AbortSignal): P
       seen.add(item.id);
       if (completed.has(item.plannable_id)) { result.invalidOverrides++; continue; }
       completed.set(item.plannable_id, item.marked_complete);
+      metadata.set(item.plannable_id, { id: item.id, dismissed: item.dismissed });
     }
   }
   const seen = new Set<string>();
@@ -89,13 +92,39 @@ export async function getPlannerNotes(user: CurrentUser, signal: AbortSignal): P
     const item = parsed.data;
     if (seen.has(item.id) || item.workflowState === 'deleted') continue;
     seen.add(item.id);
-    result.items.push({ ...item, markedComplete: result.overrideError || result.invalidOverrides ? null : completed.get(item.id) ?? false });
+    result.items.push({ ...item, markedComplete: result.overrideError || result.invalidOverrides ? null : completed.get(item.id) ?? false, override: metadata.get(item.id) ?? null });
   }
   return result;
 }
 
+export async function setPlannerNoteCompletion(user: CurrentUser, note: PlannerNote, checked: boolean, signal: AbortSignal): Promise<PlannerNote> {
+  const verifyUser = async () => {
+    const current = await getCurrentUser(signal);
+    if (current.id !== user.id || current.loginId !== user.loginId || note.userId !== user.id) throw new LmsRequestError('ACCOUNT_CHANGED');
+  };
+  const parseOverride = (input: unknown) => {
+    checkOwner(input, user);
+    const type = typeSchema.safeParse(input);
+    const parsed = overrideSchema.safeParse(input);
+    if (!type.success || type.data.plannable_type.replaceAll('_', '').toLowerCase() !== 'plannernote' || !parsed.success || parsed.data.plannable_id !== note.id) throw new LmsRequestError('INVALID_RESPONSE');
+    return parsed.data;
+  };
+  await verifyUser();
+  if (note.markedComplete === null) throw new LmsRequestError('INVALID_RESPONSE');
+  const existing = note.override ? parseOverride((await getJsonPage(`/api/v1/planner/overrides/${note.override.id}`, signal)).data) : null;
+  let response: unknown;
+  let failure: unknown;
+  try { response = await requestPlannerNoteOverride(existing?.id ?? null, note.id, checked, existing?.dismissed ?? false, signal); }
+  catch (error) { failure = error; }
+  await verifyUser();
+  if (failure) throw failure;
+  const saved = parseOverride(response);
+  if (saved.marked_complete !== checked || (existing && saved.id !== existing.id)) throw new LmsRequestError('INVALID_RESPONSE');
+  return { ...note, markedComplete: saved.marked_complete, override: { id: saved.id, dismissed: saved.dismissed } };
+}
+
 // False means the caller must stop this account's session; ordinary API failures stay isolated.
-export async function reportPlannerNotes(user: CurrentUser, signal: AbortSignal): Promise<boolean> {
+export async function reportPlannerNotes(user: CurrentUser, signal: AbortSignal, onResult?: (report: CollectionReport<PlannerNote>) => void): Promise<boolean> {
   if (signal.aborted) return false;
   let result: PlannerNotesResult | undefined;
   let failure: LmsRequestError['code'] | undefined;
@@ -111,16 +140,20 @@ export async function reportPlannerNotes(user: CurrentUser, signal: AbortSignal)
     if (current.id !== user.id || current.loginId !== user.loginId) failure = 'ACCOUNT_CHANGED';
     if (failure === 'ACCOUNT_CHANGED' || failure === 'AUTH_REQUIRED') {
       logger.warn('PLANNER_NOTES', failure);
+      onResult?.({ status: 'failed', items: [], checkedAt: Date.now(), fatal: true });
       return false;
     }
     if (!result) {
       logger.warn('PLANNER_NOTES', failure ?? 'REQUEST_FAILED');
+      onResult?.({ status: 'failed', items: [], checkedAt: Date.now() });
       return true;
     }
     const unknownItems = result.items.filter(item => item.due.kind === 'unknown' || item.markedComplete === null).length;
     const summary = { count: result.items.length, invalidItems: result.invalidItems, invalidOverrides: result.invalidOverrides,
       unknownItems, ...(result.overrideError ? { overrideError: result.overrideError } : {}) };
-    if (result.invalidItems || result.invalidOverrides || result.overrideError || unknownItems) logger.warn('PLANNER_NOTES', 'PARTIAL', summary);
+    const partial = !!(result.invalidItems || result.invalidOverrides || result.overrideError || unknownItems);
+    onResult?.({ status: partial ? 'partial' : 'confirmed', items: result.items, checkedAt: Date.now() });
+    if (partial) logger.warn('PLANNER_NOTES', 'PARTIAL', summary);
     else logger.info('PLANNER_NOTES', 'CONFIRMED', summary);
     if (!logger.debugEnabled) return true;
     const order = { known: 0, none: 1, unknown: 2 };
@@ -138,6 +171,7 @@ export async function reportPlannerNotes(user: CurrentUser, signal: AbortSignal)
     return true;
   } catch (error) {
     if (!signal.aborted) logger.warn('PLANNER_NOTES', error instanceof LmsRequestError ? error.code : 'REQUEST_FAILED');
+    if (!signal.aborted) onResult?.({ status: 'failed', items: [], checkedAt: Date.now(), fatal: true });
     return false;
   }
 }

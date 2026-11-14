@@ -38,12 +38,16 @@ export class PersonalRepository {
       result(tx.objectStore('syncMeta').get(account)) as Promise<{ status: PersonalView['status']; checkedAt?: number } | undefined>,
       result(tx.objectStore('accounts').get(account)) as Promise<{ revision?: number } | undefined>,
     ]);
-    const pending = jobs.filter(x => x.account === account).length;
-    return { revision: accountInfo?.revision ?? 0, records: entities.filter(x => x.account === account).map(x => x.record), pending, status: pending ? meta?.status === 'auth' || meta?.status === 'failed' || meta?.status === 'uncertain' ? meta.status : 'pending' : meta?.status ?? 'local', ...(meta?.checkedAt === undefined ? {} : { checkedAt: meta.checkedAt }) };
+    const pendingJobs = jobs.filter(x => x.account === account);
+    const pending = pendingJobs.length;
+    const status = pending ? meta?.status === 'auth' || meta?.status === 'failed' || meta?.status === 'uncertain' ? meta.status : 'pending' : meta?.status ?? 'local';
+    return { revision: accountInfo?.revision ?? 0, records: entities.filter(x => x.account === account).map(x => x.record), pending, status,
+      itemStates: pendingJobs.map(job => ({ key: job.key, mutationId: job.record.mutationId, status: status === 'uncertain' ? 'uncertain' : status === 'failed' || status === 'auth' ? 'failed' : 'saving' })),
+      ...(meta?.checkedAt === undefined ? {} : { checkedAt: meta.checkedAt }) };
   }
   async set(account: string, record: PersonalRecord) {
     const key = record.snapshot.key;
-    await this.write(account, ['personalEntities', 'outbox', 'accounts'], tx => {
+    await this.write(account, ['personalEntities', 'outbox', 'accounts', 'syncMeta'], tx => {
       const previous = tx.objectStore('accounts').get([account, record.mutationId]);
       previous.onsuccess = () => {
         if (previous.result) return;
@@ -57,6 +61,7 @@ export class PersonalRepository {
             tx.objectStore('accounts').put({ ...counter.result, sequence, checkedAt: Date.now() }, account);
             tx.objectStore('personalEntities').put({ account, key, record }, [account, key]);
             tx.objectStore('outbox').put({ account, key, record, stage: 'pending', sequence }, [account, record.mutationId]);
+            tx.objectStore('syncMeta').put({ status: 'pending' }, account);
           };
         };
       };

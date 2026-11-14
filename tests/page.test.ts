@@ -1,5 +1,5 @@
 import { createPanel } from '../src/ui/panel';
-vi.mock('../src/personal/session', () => ({ startPersonalSession: vi.fn(() => ({ sync: vi.fn(), set: vi.fn() })) }));
+vi.mock('../src/personal/session', () => ({ startPersonalSession: vi.fn(() => ({ sync: vi.fn(), set: vi.fn(), setAndWait: vi.fn(async () => ({ status: 'saved' })) })) }));
 vi.mock('../src/ui/panel', () => ({ createPanel: vi.fn(async () => ({ mount: vi.fn(), remove: vi.fn(), update: vi.fn(), connected: () => true })) }));
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -10,6 +10,15 @@ import { getCurrentUser, reportCurrentUser } from '../src/lms/current-user';
 import { reportTermScope } from '../src/lms/terms';
 import { reportPendingVideos } from '../src/lms/pending-videos';
 import { reportPlannerNotes } from '../src/lms/planner';
+import { startPlannerSession } from '../src/lms/planner-session';
+import { startPersonalSession } from '../src/personal/session';
+import type { TaskRow } from '../src/ui/model';
+vi.mock('../src/lms/planner-session', () => ({ startPlannerSession: vi.fn((user, signal, publish) => {
+  void reportPlannerNotes(user, signal, publish).then(allowed => { if (!allowed && !signal.aborted) publish({ status: 'failed', items: [], checkedAt: Date.now(), fatal: true }); });
+  return { refresh: vi.fn(), set: vi.fn() };
+}) }));
+import * as coursesApi from '../src/lms/courses';
+import * as assignmentsApi from '../src/lms/assignments';
 import { LmsRequestError } from '../src/lms/client';
 import page from '../entrypoints/lms.content';
 import { initializeDebugLogging } from '../src/debug-settings';
@@ -194,7 +203,7 @@ describe('shared page entrypoint', () => {
     document.body.innerHTML = dashboard;
     startPage();
     await vi.advanceTimersByTimeAsync(0);
-    expect(reportPlannerNotes).toHaveBeenCalledExactlyOnceWith({ id: '42', loginId: 'fixture-login' }, expect.any(AbortSignal));
+    expect(reportPlannerNotes).toHaveBeenCalledExactlyOnceWith({ id: '42', loginId: 'fixture-login' }, expect.any(AbortSignal), expect.any(Function));
     const scopeChanged = vi.mocked(reportTermScope).mock.calls.at(-1)![3];
     scopeChanged!({ status: 'NONE', ids: [] });
     await vi.advanceTimersByTimeAsync(0);
@@ -221,7 +230,7 @@ describe('shared page entrypoint', () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(signal.aborted).toBe(true);
     const ui = await vi.mocked(createPanel).mock.results.at(-1)!.value;
-    expect(ui.update).toHaveBeenLastCalledWith(expect.objectContaining({ busy: false, message: expect.stringContaining('사용자 정보') }));
+    expect(ui.update).toHaveBeenLastCalledWith(expect.objectContaining({ busy: false, message: expect.stringContaining('사용자 정보'), planner: { status: 'idle', rows: [] } }));
   });
 
   it('ignores an old planner failure after manual refresh starts a new session', async () => {
@@ -234,9 +243,80 @@ describe('shared page entrypoint', () => {
     vi.mocked(createPanel).mock.calls.at(-1)![1]();
     await vi.advanceTimersByTimeAsync(0);
     const signal = vi.mocked(reportPlannerNotes).mock.calls.at(-1)![1];
+    const ui = await vi.mocked(createPanel).mock.results.at(-1)!.value;
+    const paints = ui.update.mock.calls.length;
+    vi.mocked(reportPlannerNotes).mock.calls[0]![2]!({ status: 'failed', items: [], checkedAt: Date.now(), fatal: true });
     complete(false);
     await vi.advanceTimersByTimeAsync(0);
     expect(signal.aborted).toBe(false);
+    expect(ui.update).toHaveBeenCalledTimes(paints);
+  });
+
+  it('keeps personal rows on term changes and adds delayed course names without extra planner requests', async () => {
+    let resolveCourses!: (courses: coursesApi.Course[]) => void;
+    vi.spyOn(coursesApi, 'reportCourses').mockImplementationOnce(() => new Promise(resolve => { resolveCourses = resolve; }));
+    vi.spyOn(assignmentsApi, 'reportAssignments').mockResolvedValue(null);
+    document.body.innerHTML = '<header class="xndb-header"><div class="xndb-header-selected_term-wrap"><button class="xndb-header-selected_term-button" value="10"></button></div></header><main class="xn-main-section"></main>';
+    startPage();
+    await vi.advanceTimersByTimeAsync(0);
+    const ui = await vi.mocked(createPanel).mock.results.at(-1)!.value;
+    const publish = vi.mocked(reportPlannerNotes).mock.calls.at(-1)![2]!;
+    publish({ status: 'confirmed', checkedAt: Date.now(), items: [{ id: '1', userId: '42', courseId: '101', title: 'Fixture personal', details: 'Hidden details', due: { kind: 'none' }, workflowState: 'active', markedComplete: false, override: null }] });
+    const scopeChanged = vi.mocked(reportTermScope).mock.calls.at(-1)![3]!;
+    scopeChanged({ status: 'CONFIRMED', ids: ['10'] });
+    expect(ui.update).toHaveBeenLastCalledWith(expect.objectContaining({ planner: expect.objectContaining({ rows: [expect.objectContaining({ courseName: '과목 101 (과목명 확인 필요)' })] }) }));
+    resolveCourses([{ id: '101', termId: '10', name: 'Resolved fixture course', ended: false }]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(ui.update).toHaveBeenLastCalledWith(expect.objectContaining({ busy: false, planner: expect.objectContaining({ rows: [expect.objectContaining({ courseName: 'Resolved fixture course' })] }) }));
+    scopeChanged({ status: 'NONE', ids: [] });
+    expect(ui.update).toHaveBeenLastCalledWith(expect.objectContaining({ termIds: [], planner: expect.objectContaining({ rows: [expect.objectContaining({ key: 'planner:1' })] }) }));
+    expect(reportPlannerNotes).toHaveBeenCalledOnce(); expect(coursesApi.reportCourses).toHaveBeenCalledOnce();
+  });
+
+  it('clears old personal rows on refresh and on fatal account failure, but isolates ordinary read failures', async () => {
+    document.body.innerHTML = dashboard;
+    startPage(); await vi.advanceTimersByTimeAsync(0);
+    const ui = await vi.mocked(createPanel).mock.results.at(-1)!.value;
+    const old = vi.mocked(reportPlannerNotes).mock.calls.at(-1)!;
+    const items = [{ id: '1', userId: '42', courseId: null, title: 'Old fixture personal', details: '', due: { kind: 'none' as const }, workflowState: 'active' as const, markedComplete: false, override: null }];
+    old[2]!({ status: 'confirmed', items, checkedAt: Date.now() });
+    vi.mocked(reportTermScope).mock.calls.at(-1)![3]!({ status: 'NONE', ids: [] });
+    vi.mocked(createPanel).mock.calls.at(-1)![1]();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(old[1].aborted).toBe(true);
+    expect(ui.update).toHaveBeenLastCalledWith(expect.objectContaining({ planner: { status: 'loading', rows: [] } }));
+    const current = vi.mocked(reportPlannerNotes).mock.calls.at(-1)!;
+    current[2]!({ status: 'failed', items: [], checkedAt: Date.now() });
+    expect(current[1].aborted).toBe(false);
+    expect(ui.update).toHaveBeenLastCalledWith(expect.objectContaining({ planner: expect.objectContaining({ status: 'failed' }) }));
+    current[2]!({ status: 'confirmed', items, checkedAt: Date.now() });
+    current[2]!({ status: 'failed', items: [], checkedAt: Date.now(), fatal: true });
+    expect(current[1].aborted).toBe(true);
+    expect(ui.update).toHaveBeenLastCalledWith(expect.objectContaining({ busy: false, planner: { status: 'idle', rows: [] } }));
+  });
+
+  it('routes both storage paths through shared checks and refuses refresh until the saving note settles', async () => {
+    document.body.innerHTML = dashboard; startPage(); await vi.advanceTimersByTimeAsync(0);
+    vi.mocked(reportTermScope).mock.calls.at(-1)![3]!({ status: 'NONE', ids: [] });
+    const publish = vi.mocked(reportPlannerNotes).mock.calls.at(-1)![2]!;
+    publish({ status: 'confirmed', checkedAt: Date.now(), items: [{ id: '1', userId: '42', courseId: null, title: 'Fixture note', details: '', due: { kind: 'none' }, workflowState: 'active', markedComplete: false, override: null }] });
+    const ui = await vi.mocked(createPanel).mock.results.at(-1)!.value;
+    const backend = vi.mocked(startPlannerSession).mock.results.at(-1)!.value;
+    let finish!: () => void;
+    vi.mocked(backend.set).mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve({ status: 'saved' }); }));
+    const note = ui.update.mock.calls.at(-1)![0].planner!.rows[0]!;
+    const change = vi.mocked(createPanel).mock.calls.at(-1)![2]!;
+    change(note, true); change(note, false);
+    expect(backend.set).toHaveBeenCalledExactlyOnceWith('1', true);
+    expect(ui.update).toHaveBeenLastCalledWith(expect.objectContaining({ checks: { [note.key]: expect.objectContaining({ checked: true, status: 'saving' }) } }));
+    const refresh = vi.mocked(createPanel).mock.calls.at(-1)![1]; refresh();
+    expect(reportCurrentUser).toHaveBeenCalledOnce();
+    const source: TaskRow = { key: 'assignment:1:2', courseId: '1', termId: '10', courseName: 'Fixture', title: 'Fixture source', type: '과제', due: { kind: 'none' }, href: 'https://canvas.ssu.ac.kr/courses/1/assignments/2', note: '' };
+    change(source, true); await vi.advanceTimersByTimeAsync(0);
+    const personal = vi.mocked(startPersonalSession).mock.results.at(-1)!.value;
+    expect(personal.setAndWait).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ value: 'handled', snapshot: expect.objectContaining({ key: source.key }) }));
+    finish(); await vi.advanceTimersByTimeAsync(0); refresh(); await vi.advanceTimersByTimeAsync(0);
+    expect(reportCurrentUser).toHaveBeenCalledTimes(2);
   });
 
   it('initializes a dashboard on a new Canvas path once per document', async () => {

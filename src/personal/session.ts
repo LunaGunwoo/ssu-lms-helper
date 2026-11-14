@@ -9,13 +9,29 @@ export function startPersonalSession(user: CurrentUser, signal: AbortSignal, pub
   let lastView: PersonalView | undefined;
   let retryTimer: ReturnType<typeof setTimeout> | undefined;
   let retryAttempt = 0;
+  const waiters = new Map<string, { accepted: boolean; resolve: (result: { status: 'saved' | 'local'; message?: string }) => void; reject: (error: Error) => void }>();
+  const settle = (view: PersonalView) => {
+    for (const [id, waiter] of waiters) {
+      const item = view.itemStates?.find(item => item.mutationId === id);
+      if (item || view.records.some(record => record.mutationId === id)) waiter.accepted = true;
+      if (!waiter.accepted) continue;
+      if (item?.status === 'saving') continue;
+      if (view.status === 'auth') { waiters.delete(id); waiter.reject(new Error('ACCOUNT_CHANGED')); }
+      else if (item || ['failed', 'uncertain'].includes(view.status)) {
+        waiters.delete(id); waiter.resolve({ status: 'local', message: '이 기기에 저장됨 · LMS 저장 대기' });
+      } else if (view.itemStates || !view.pending) {
+        waiters.delete(id); waiter.resolve({ status: 'saved' });
+      }
+    }
+  };
+  const report = (view: PersonalView) => { publish(view); settle(view); };
   const send = async (type: 'PERSONAL_READ' | 'PERSONAL_SYNC' | 'PERSONAL_SET', record?: PersonalRecord) => {
     const reply = await browser.runtime.sendMessage({ type, user, ...(record ? { record } : {}) });
     if (!reply?.ok) throw new Error('LOCAL_STORAGE_FAILED');
     if (!signal.aborted && (reply.data.revision ?? 0) >= (lastView?.revision ?? 0)) {
       // A cached authentication failure must not abort the new authenticated session before rechecking it.
       lastView = type === 'PERSONAL_READ' && reply.data.status === 'auth' ? { ...reply.data, status: 'local' } : reply.data;
-      publish(lastView!);
+      report(lastView!);
     }
     return reply.data as PersonalView;
   };
@@ -25,7 +41,7 @@ export function startPersonalSession(user: CurrentUser, signal: AbortSignal, pub
     syncing = true; lastSync = Date.now();
     clearTimeout(retryTimer);
     try { await send('PERSONAL_SYNC'); }
-    catch { if (!signal.aborted && lastView) { lastView = { ...lastView, status: 'failed' }; publish(lastView); } }
+    catch { if (!signal.aborted && lastView) { lastView = { ...lastView, status: 'failed', ...(lastView.itemStates ? { itemStates: lastView.itemStates.map(item => ({ ...item, status: 'failed' as const })) } : {}) }; report(lastView); } }
     finally {
       syncing = false;
       if (syncAgain && !signal.aborted) { syncAgain = false; void sync(); return; }
@@ -49,7 +65,15 @@ export function startPersonalSession(user: CurrentUser, signal: AbortSignal, pub
   const resume = () => { if (!document.hidden && Date.now() - lastSync >= 30_000) void sync(); };
   const timer = setInterval(() => { if (!document.hidden) void sync(); }, 120_000);
   document.addEventListener('visibilitychange', resume); window.addEventListener('focus', resume);
-  signal.addEventListener('abort', () => { clearInterval(timer); clearTimeout(retryTimer); document.removeEventListener('visibilitychange', resume); window.removeEventListener('focus', resume); browser.runtime.onMessage.removeListener(listener); }, { once: true });
+  signal.addEventListener('abort', () => { clearInterval(timer); clearTimeout(retryTimer); document.removeEventListener('visibilitychange', resume); window.removeEventListener('focus', resume); browser.runtime.onMessage.removeListener(listener); for (const waiter of waiters.values()) waiter.reject(new Error('ACCOUNT_CHANGED')); waiters.clear(); }, { once: true });
   void send('PERSONAL_READ').then(sync).catch(() => { if (!signal.aborted) publish({ records: [], pending: 0, status: 'failed' }); });
-  return { sync, set: async (record: PersonalRecord) => { if (signal.aborted) throw new Error('ACCOUNT_CHANGED'); await send('PERSONAL_SET', record); void sync(); } };
+  const set = async (record: PersonalRecord) => { if (signal.aborted) throw new Error('ACCOUNT_CHANGED'); await send('PERSONAL_SET', record); void sync(); };
+  return { sync, set, setAndWait: (record: PersonalRecord) => new Promise<{ status: 'saved' | 'local'; message?: string }>((resolve, reject) => {
+    if (signal.aborted) { reject(new Error('ACCOUNT_CHANGED')); return; }
+    waiters.set(record.mutationId, { accepted: false, resolve, reject });
+    void set(record).then(() => {
+      const waiter = waiters.get(record.mutationId);
+      if (waiter) { waiter.accepted = true; if (lastView) settle(lastView); }
+    }).catch(error => { waiters.delete(record.mutationId); reject(error); });
+  }) };
 }

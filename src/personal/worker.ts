@@ -14,7 +14,7 @@ export class PersonalWorker {
     void task.finally(() => { if (queues.get(account) === task) queues.delete(account); }).catch(() => {});
     return task;
   }
-  async handle(input: unknown, remote: Remote) {
+  async handle(input: unknown, remote: Remote, changed: () => void = () => {}) {
     const message = personalMessageSchema.parse(input);
     const account = await accountKey(message.user.id);
     const repo = await (this.repo ??= this.open().catch(error => { this.repo = undefined; throw error; }));
@@ -24,6 +24,7 @@ export class PersonalWorker {
     // Only remote synchronization holds the network queue. Local edits never wait for HTTP.
     return this.serial(this.networkQueues, account, async () => {
       try {
+        if ((await local(() => repo.jobs(account))).length) { await local(() => repo.status(account, 'pending')); changed(); }
         let records = z.array(personalRecordSchema).parse(await remote(message.user, null));
         for (const job of await local(() => repo.jobs(account))) {
           const saved = records.find(x => x.snapshot.key === job.key);
@@ -33,11 +34,12 @@ export class PersonalWorker {
             if (job.stage !== 'pending' && saved) { await repo.stage(job, 'uncertain'); await repo.status(account, 'uncertain'); return 'stop'; }
             await repo.stage(job, 'sending'); return 'send';
           });
-          if (action === 'stop') return local(() => repo.view(account));
-          if (action === 'skip') continue;
+          if (action === 'stop') { changed(); return local(() => repo.view(account)); }
+          if (action === 'skip') { changed(); continue; }
           try { await remote(message.user, job.record); }
           catch (error) { await local(() => repo.stage(job, 'uncertain')); throw error; }
           await local(() => repo.acknowledge(job));
+          changed();
           records = records.filter(x => x.snapshot.key !== job.key).concat(job.record);
         }
         await local(() => repo.merge(account, records));

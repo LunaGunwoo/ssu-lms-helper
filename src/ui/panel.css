@@ -35,7 +35,8 @@ th, td { padding: 6px 8px; border-bottom: 1px solid #e9ebf3; vertical-align: mid
 th:last-child { width: 108px; }
 td:last-child { white-space: nowrap; font-size: 12px; }
 .task-link { display: flex; align-items: center; gap: 8px; color: inherit; text-decoration: none; min-width: 0; }
-.task-link:hover strong { color: #5841ba; text-decoration: underline; text-underline-offset: 3px; }
+a.task-link:hover strong { color: #5841ba; text-decoration: underline; text-underline-offset: 3px; }
+.icon-note-light { display: inline-block; flex: 0 0 16px; width: 16px; height: 16px; background: center / contain no-repeat url('https://canvas.ssu.ac.kr/fonts/icons/note-light.svg'); }
 .task-text { display: flex; align-items: baseline; gap: 8px; min-width: 0; flex: 1; }
 .course { flex: 0 1 auto; max-width: 40%; font-size: 11px; color: #68738c; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 strong { flex: 1; min-width: 0; font-size: 13px; font-weight: 600; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }

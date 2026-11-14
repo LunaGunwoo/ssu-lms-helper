@@ -4,7 +4,9 @@ import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { TodoPanel } from '../src/ui/panel';
-import { emptySection, sortedRows, type PanelState, type TaskRow } from '../src/ui/model';
+import { emptySection, sortedRows, plannerSection, personalRows, type PanelState, type TaskRow } from '../src/ui/model';
+import type { PlannerNote } from '../src/lms/planner';
+import { createTaskChecks } from '../src/ui/task-checks';
 
 vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
 beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(now); vi.spyOn(document, 'hidden', 'get').mockReturnValue(false); });
@@ -90,46 +92,48 @@ it('keeps partial data and distinguishes failed lists from confirmed emptiness',
   await act(async () => root.render(<TodoPanel state={{ ...state, videos: emptySection('failed') }} refresh={() => {}} />));
   expect(host.textContent).toContain('일부 항목을 불러오지 못했습니다');
   expect(host.querySelectorAll('tbody tr')).toHaveLength(1);
-  expect(host.textContent).not.toContain('표시할 과제·동영상이 없습니다');
+  expect(host.textContent).not.toContain('표시할 할 일이 없습니다');
   await act(async () => root.render(<TodoPanel state={{ ...state, assignments: emptySection('confirmed'), videos: emptySection('confirmed') }} refresh={() => {}} />));
-  expect(host.textContent).toContain('표시할 과제·동영상이 없습니다');
+  expect(host.textContent).toContain('표시할 할 일이 없습니다');
   await act(async () => root.unmount());
 });
 it('checks into the handled tab and restores using the keyboard-accessible checkbox without changing source rows', async () => {
   const host = document.createElement('div'); const root = createRoot(host);
   const original = { ...row, courseId: '1', termId: '10' };
   let latest: PanelState = { ...state, assignments: { ...state.assignments, rows: [original] }, videos: emptySection('confirmed'), personal: { records: [], pending: 0, status: 'saved' }, termIds: ['10'] };
-  const change = vi.fn(async record => { latest = { ...latest, personal: { records: [record], pending: 1, status: 'pending' } }; root.render(<TodoPanel state={latest} refresh={() => {}} change={change} />); });
+  const paint = () => root.render(<TodoPanel state={latest} refresh={() => {}} change={change} />);
+  const save = vi.fn(async command => { latest = { ...latest, personal: { records: [command.record], pending: 0, status: 'saved' } }; return { status: 'saved' as const }; });
+  const checks = createTaskChecks(() => latest, save, value => { latest = { ...latest, checks: value }; paint(); });
+  const change = (row: TaskRow, checked: boolean) => { void checks.toggle(row, checked); };
   await act(async () => root.render(<TodoPanel state={latest} refresh={() => {}} change={change} />));
   await act(async () => (host.querySelector('input') as HTMLInputElement).click());
   expect(host.querySelectorAll('tbody tr')).toHaveLength(0);
   await act(async () => (host.querySelectorAll('[role="tab"]')[1] as HTMLButtonElement).click());
   expect((host.querySelector('input') as HTMLInputElement).checked).toBe(true);
   await act(async () => (host.querySelector('input') as HTMLInputElement).click());
-  expect(change.mock.calls.map(call => call[0].value)).toEqual(['handled', 'none']);
+  expect(save.mock.calls.map(call => call[0].record.value)).toEqual(['handled', 'none']);
   expect(latest.assignments.rows).toEqual([original]);
   await act(async () => root.unmount());
 });
-it.each(['todo', 'handled'] as const)('locks all checkboxes only until local save succeeds or fails in %s', async tab => {
+it.each(['todo', 'handled'] as const)('locks only the saving item and refresh, keeping other checkboxes enabled in %s', async tab => {
   const host = document.createElement('div'); const root = createRoot(host);
   const rows = [row, { ...row, key: 'assignment:1:3', title: 'Second fixture' }].map(r => ({ ...r, courseId: '1', termId: '10' }));
   const latest: PanelState = { ...state, assignments: { ...state.assignments, rows }, videos: emptySection('confirmed'), personal: { records: tab === 'handled' ? rows.map(r => ({ schemaVersion: 1, value: 'handled', mutationId: crypto.randomUUID(), updatedAt: new Date().toISOString(), snapshot: { key: r.key, courseId: r.courseId, termId: r.termId, courseName: r.courseName, title: r.title, type: r.type, due: r.due } })) : [], pending: 0, status: 'saved' } };
-  let finish!: () => void; let fail!: (error: Error) => void;
-  const change = vi.fn(() => new Promise<void>((resolve, reject) => { finish = resolve; fail = reject; }));
-  await act(async () => root.render(<TodoPanel state={latest} refresh={() => {}} change={change} />));
+  const change = vi.fn();
+  const saving = { ...latest, checks: { [rows[0]!.key]: { row: rows[0]!, checked: tab === 'todo', status: 'saving' as const } } };
+  await act(async () => root.render(<TodoPanel state={saving} refresh={() => {}} change={change} />));
   if (tab === 'handled') await act(async () => (host.querySelectorAll('[role="tab"]')[1] as HTMLButtonElement).click());
   const inputs = () => [...host.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')];
-  await act(async () => { inputs()[0]!.click(); inputs()[1]!.click(); });
-  expect(change).toHaveBeenCalledTimes(1);
-  expect(inputs().every(input => input.disabled)).toBe(true);
-  await act(async () => fail(new Error('LOCAL_STORAGE_FAILED')));
-  expect(inputs()).toHaveLength(2); expect(inputs().every(input => !input.disabled)).toBe(true);
-  expect(host.querySelector('[role="alert"]')?.textContent).toContain('저장하지 못했습니다');
-  await act(async () => inputs()[1]!.click());
-  expect(inputs().every(input => input.disabled)).toBe(true);
-  await act(async () => finish());
-  expect(inputs().every(input => !input.disabled)).toBe(true);
-  expect(change).toHaveBeenCalledTimes(2);
+  expect(inputs()).toHaveLength(1); expect(inputs()[0]!.disabled).toBe(false);
+  expect((host.querySelector('.refresh') as HTMLButtonElement).disabled).toBe(true);
+  expect(host.querySelector('.spinning')).toBeNull();
+  await act(async () => inputs()[0]!.click()); expect(change).toHaveBeenCalledOnce();
+  await act(async () => (host.querySelectorAll('[role="tab"]')[tab === 'todo' ? 1 : 0] as HTMLButtonElement).click());
+  expect(inputs()).toHaveLength(1); expect(inputs()[0]!.disabled).toBe(true);
+  expect(host.textContent).toContain('LMS에 저장 중');
+  await act(async () => root.render(<TodoPanel state={{ ...latest, checks: { [rows[0]!.key]: { row: rows[0]!, status: 'failed', message: '저장하지 못했습니다' } } }} refresh={() => {}} change={change} />));
+  expect((host.querySelector('.refresh') as HTMLButtonElement).disabled).toBe(false);
+  expect(host.textContent).toContain('저장하지 못했습니다');
   await act(async () => root.unmount());
 });
 it('sorts both kinds with none and unknown last, and uses exact time at the deadline boundary', () => {
@@ -140,6 +144,57 @@ it('sorts both kinds with none and unknown last, and uses exact time at the dead
   expect(formatRemaining(row.due, now)).toBe('마감');
   expect(formatRemaining(row.due, now - 1)).toBe('1분 미만 남음');
   expect(formatRemaining(none.due, now)).toBe('마감 없음'); expect(formatRemaining(unknown.due, now)).toBe('확인 필요');
+});
+
+const plannerNote = (id: string, markedComplete: boolean | null, courseId: string | null = null): PlannerNote => ({
+  id, userId: '42', title: `Personal ${id}`, details: 'Hidden fixture details', courseId, workflowState: 'active', markedComplete, override: null,
+  due: { kind: 'known', at: new Date(now - 60_000).toISOString() },
+});
+it('keeps all personal notes across terms, resolves course names and sorts completed notes separately', () => {
+  const notes = [plannerNote('1', false), plannerNote('2', true, '1'), plannerNote('3', null, '99')];
+  const planner = plannerSection({ status: 'partial', items: notes, checkedAt: now }, new Map([['1', 'Known course']]));
+  const latest = { ...state, planner, termIds: [] };
+  const lists = personalRows(latest);
+  expect(lists.todo.filter(r => r.type === '개인').map(r => r.courseName).sort()).toEqual(['공통', '과목 99 (과목명 확인 필요)'].sort());
+  expect(lists.todo.find(r => r.key === 'planner:3')?.note).toBe('완료 여부 확인 필요');
+  expect(lists.handled.map(r => r.key)).toEqual(['planner:2']);
+  expect(lists.handled[0]?.courseName).toBe('Known course');
+  expect(lists.todo.at(-1)?.key).toBe('video:1');
+  expect(notes.map(n => n.id)).toEqual(['1', '2', '3']);
+  expect(state.assignments.rows).toEqual([row]);
+});
+it('renders the Canvas note icon and personal checkboxes without title links or details', async () => {
+  const host = document.createElement('div'); const root = createRoot(host); const change = vi.fn();
+  const notes = [plannerNote('1', false), plannerNote('2', true), { ...plannerNote('3', null), title: '<img src=x onerror=alert(1)>' }];
+  const planner = plannerSection({ status: 'partial', items: notes, checkedAt: now }, new Map());
+  const latest = { ...state, planner, personal: { records: [], pending: 0, status: 'saved' as const } };
+  await act(async () => root.render(<TodoPanel state={latest} refresh={() => {}} change={change} />));
+  expect(host.querySelectorAll('tbody tr')).toHaveLength(4);
+  expect(host.querySelectorAll('a')).toHaveLength(2); expect(host.querySelectorAll('input')).toHaveLength(4);
+  expect(host.querySelectorAll('i.icon-note-light')).toHaveLength(2);
+  expect(host.querySelector('input[aria-checked="mixed"]')?.hasAttribute('disabled')).toBe(true);
+  expect(host.querySelectorAll('.planner-task')).toHaveLength(2);
+  expect(host.querySelector('img')).toBeNull(); expect(host.textContent).toContain(notes[2]!.title);
+  expect(host.textContent).not.toContain('Hidden fixture details');
+  expect(host.textContent).toContain('완료 여부 확인 필요'); expect(host.textContent).toContain('개인 2');
+  await act(async () => (host.querySelector('.planner-task') as HTMLElement).click());
+  expect(change).not.toHaveBeenCalled();
+  await act(async () => (host.querySelectorAll('[role="tab"]')[1] as HTMLButtonElement).click());
+  expect(host.querySelectorAll('tbody tr')).toHaveLength(1); expect(host.textContent).toContain('Personal 2');
+  expect(host.textContent).toContain('개인 1'); expect(host.querySelector('a')).toBeNull();
+  await act(async () => (host.querySelector('input') as HTMLInputElement).click());
+  expect(change).toHaveBeenLastCalledWith(expect.objectContaining({ key: 'planner:2' }), false);
+  await act(async () => root.render(<TodoPanel state={{ ...latest, assignments: emptySection(), videos: emptySection(), termIds: [] }} refresh={() => {}} change={change} />));
+  expect(host.textContent).toContain('Personal 2');
+  await act(async () => root.unmount());
+});
+it.each(['loading', 'failed', 'confirmed'] as const)('distinguishes personal %s from successful emptiness', async status => {
+  const host = document.createElement('div'); const root = createRoot(host);
+  await act(async () => root.render(<TodoPanel state={{ ...state, assignments: emptySection('confirmed'), videos: emptySection('confirmed'), planner: emptySection(status) }} refresh={() => {}} />));
+  expect(host.textContent?.includes('표시할 할 일이 없습니다')).toBe(status === 'confirmed');
+  expect(host.textContent?.includes('개인 할 일의 일부 정보를 확인하지 못했습니다')).toBe(status === 'failed');
+  expect((host.querySelector('.refresh') as HTMLButtonElement).disabled).toBe(false);
+  await act(async () => root.unmount());
 });
 
 it('updates only the relative display from cached deadlines and stops the timer on unmount', async () => {

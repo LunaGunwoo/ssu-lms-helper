@@ -27,6 +27,58 @@ it('ignores late lower revisions and schedules follow-up sync after local change
   expect(publish.mock.calls.slice(calls).map(c => c[0].revision)).toEqual([3]);
   controller.abort();
 });
+it('waits for each remote acknowledgement without blocking other local edits or accepting an older read', async () => {
+  vi.useFakeTimers();
+  const records: PersonalRecord[] = [];
+  let revision = 0; let finish!: (value: unknown) => void;
+  runtime.sendMessage.mockReset().mockImplementation(async message => {
+    if (message.type === 'PERSONAL_SET') {
+      records.push(message.record);
+      return { ok: true, data: { records: [...records], pending: records.length, status: 'pending', revision: ++revision,
+        itemStates: records.map(record => ({ key: record.snapshot.key, mutationId: record.mutationId, status: 'saving' })) } };
+    }
+    if (message.type === 'PERSONAL_READ') return { ok: true, data: { records: [], pending: 0, status: 'saved', revision: 0, itemStates: [] } };
+    return new Promise(resolve => { finish = resolve; });
+  });
+  const publish = vi.fn(); const controller = new AbortController();
+  const session = startPersonalSession({ id: '42', loginId: 'fixture' }, controller.signal, publish);
+  const make = (id: string): PersonalRecord => ({ schemaVersion: 1, value: 'handled', mutationId: crypto.randomUUID(), updatedAt: new Date().toISOString(), snapshot: { key: `assignment:1:${id}`, courseId: '1', termId: '10', courseName: 'Fixture', title: 'Fixture', type: '과제', due: { kind: 'none' } } });
+  const first = make('2'), second = make('3'); const settled = vi.fn();
+  const a = session.setAndWait(first).then(result => settled('first', result));
+  const b = session.setAndWait(second).then(result => settled('second', result));
+  await vi.advanceTimersByTimeAsync(0); expect(settled).not.toHaveBeenCalled();
+  runtime.sendMessage.mockImplementationOnce(async () => ({ ok: true, data: { records, pending: 1, status: 'pending', revision: 10, itemStates: [{ key: second.snapshot.key, mutationId: second.mutationId, status: 'saving' }] } }));
+  const listener = runtime.onMessage.addListener.mock.calls.at(-1)![0];
+  listener({ type: 'PERSONAL_CHANGED', user: { id: '42', loginId: 'fixture' } }, { id: runtime.id }, vi.fn());
+  await vi.advanceTimersByTimeAsync(0); await a;
+  expect(settled).toHaveBeenCalledExactlyOnceWith('first', { status: 'saved' });
+  runtime.sendMessage.mockImplementationOnce(async () => ({ ok: true, data: { records, pending: 1, status: 'failed', revision: 11, itemStates: [{ key: second.snapshot.key, mutationId: second.mutationId, status: 'failed' }] } }));
+  listener({ type: 'PERSONAL_CHANGED', user: { id: '42', loginId: 'fixture' } }, { id: runtime.id }, vi.fn());
+  await vi.advanceTimersByTimeAsync(0); await b;
+  expect(settled).toHaveBeenLastCalledWith('second', expect.objectContaining({ status: 'local' }));
+  controller.abort(); finish({ ok: true, data: { records: [], pending: 0, status: 'saved', revision: 1 } });
+  await vi.advanceTimersByTimeAsync(0);
+});
+it('settles a locally accepted mutation superseded by a newer tab update before its SET reply arrives', async () => {
+  vi.useFakeTimers();
+  let finishSet!: (value: unknown) => void; let finishSync!: (value: unknown) => void;
+  const record: PersonalRecord = { schemaVersion: 1, value: 'handled', mutationId: crypto.randomUUID(), updatedAt: new Date().toISOString(), snapshot: { key: 'assignment:1:2', courseId: '1', termId: '10', courseName: 'Fixture', title: 'Fixture', type: '과제', due: { kind: 'none' } } };
+  const newer = { ...record, mutationId: crypto.randomUUID(), value: 'none' as const };
+  runtime.sendMessage.mockReset().mockImplementation(async message => {
+    if (message.type === 'PERSONAL_SET') return new Promise(resolve => { finishSet = resolve; });
+    if (message.type === 'PERSONAL_SYNC') return new Promise(resolve => { finishSync = resolve; });
+    return { ok: true, data: { records: [], pending: 0, status: 'saved', revision: 0, itemStates: [] } };
+  });
+  const controller = new AbortController(); const publish = vi.fn(); const session = startPersonalSession({ id: '42', loginId: 'fixture' }, controller.signal, publish);
+  await vi.advanceTimersByTimeAsync(0); const saving = session.setAndWait(record);
+  runtime.sendMessage.mockImplementationOnce(async () => ({ ok: true, data: { records: [newer], pending: 0, status: 'saved', revision: 3, itemStates: [] } }));
+  runtime.onMessage.addListener.mock.calls.at(-1)![0]({ type: 'PERSONAL_CHANGED', user: { id: '42', loginId: 'fixture' } }, { id: runtime.id }, vi.fn());
+  await vi.advanceTimersByTimeAsync(0);
+  finishSet({ ok: true, data: { records: [record], pending: 1, status: 'pending', revision: 2, itemStates: [{ key: record.snapshot.key, mutationId: record.mutationId, status: 'saving' }] } });
+  expect(await saving).toEqual({ status: 'saved' });
+  expect(publish).toHaveBeenLastCalledWith(expect.objectContaining({ records: [newer], revision: 3 }));
+  controller.abort(); finishSync({ ok: true, data: { records: [], pending: 0, status: 'saved', revision: 1 } }); await vi.advanceTimersByTimeAsync(0);
+});
 it('syncs on entry, pauses periodic requests while hidden and removes timers/listeners on abort', async () => {
   vi.useFakeTimers();
   const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);

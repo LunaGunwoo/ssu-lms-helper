@@ -112,6 +112,24 @@ it('never starts remote writes when local storage fails', async () => {
   await expect(worker.handle({ type: 'PERSONAL_SET', user, record: record() }, remote)).rejects.toThrow('LOCAL_STORAGE_FAILED');
   expect(remote).not.toHaveBeenCalled();
 });
+it('publishes a per-item acknowledgement while another source write is still waiting', async () => {
+  const worker = new PersonalWorker(); const entered = deferred<void>(), gate = deferred<void>();
+  const first = record(), second = { ...record(), snapshot: { ...snapshot, key: 'assignment:1:3' } };
+  const changed = vi.fn();
+  const remote = async (_user: unknown, row: PersonalRecord | null) => {
+    if (row?.mutationId === second.mutationId) { entered.resolve(); await gate.promise; }
+    return row ? [row] : [];
+  };
+  await worker.handle({ type: 'PERSONAL_SET', user, record: first }, remote);
+  await worker.handle({ type: 'PERSONAL_SET', user, record: second }, remote);
+  const syncing = worker.handle({ type: 'PERSONAL_SYNC', user }, remote, changed);
+  await entered.promise;
+  const progress = await worker.handle({ type: 'PERSONAL_READ', user }, remote);
+  expect(progress.itemStates).toEqual([{ key: second.snapshot.key, mutationId: second.mutationId, status: 'saving' }]);
+  expect(changed).toHaveBeenCalledTimes(2);
+  gate.resolve(); await syncing;
+  expect((await worker.handle({ type: 'PERSONAL_READ', user }, remote)).itemStates).toEqual([]);
+});
 it('preserves handled snapshots missing from the source and never resurrects them on restore', () => {
   const r = record();
   const state = { busy: false, message: '', assignments: { status: 'confirmed' as const, rows: [] }, videos: { status: 'confirmed' as const, rows: [] }, termIds: ['10'], personal: { records: [r], pending: 0, status: 'saved' as const } };
