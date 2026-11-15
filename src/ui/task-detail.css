@@ -66,6 +66,29 @@
 .planner-submit:hover:not(:disabled) {
   filter: brightness(0.94);
 }
+.task-confirm-delete,
+.task-confirm-cancel {
+  border: 1px solid transparent;
+  border-radius: 8px;
+  padding: 6px 14px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.task-confirm-delete {
+  background: #d9534f;
+  color: #fff;
+}
+.task-confirm-delete:hover:not(:disabled) {
+  background: #c64743;
+}
+.task-confirm-cancel {
+  background: transparent;
+  color: #666;
+}
+.task-confirm-cancel:hover:not(:disabled),
+.task-confirm-cancel:focus-visible {
+  border-color: #b0afaf;
+}
 .task-detail-content {
   display: flex;
   flex-direction: column;

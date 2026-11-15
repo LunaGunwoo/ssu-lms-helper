@@ -60,6 +60,16 @@ export async function requestSourceJson(key: string | null, method: 'GET' | 'PUT
   return requestCustomJson(`/api/v1/users/self/custom_data/ssu_lms_todo/v1/source${key === null ? '' : '/' + key + '/state'}?ns=app.ssu-lms-todo`, method, signal, data);
 }
 
+export async function requestPlannerDeletion(id: string, signal: AbortSignal): Promise<unknown> {
+  if (!lmsIdSchema.safeParse(id).success) throw new LmsRequestError('INVALID_RESPONSE');
+  return (await requestJsonPage(`/api/v1/planner_notes/${id}`, signal, { Accept: 'application/json', 'X-Requested-With': 'XMLHttpRequest', 'X-CSRF-Token': csrfToken() }, { method: 'DELETE' })).data;
+}
+
+export async function requestPlannerArchive(key: string, area: 'archives' | 'lifecycle', method: 'GET' | 'PUT', signal: AbortSignal, data?: unknown): Promise<unknown> {
+  if (!/^[A-Za-z0-9_-]{1,2000}$/.test(key) || !['archives', 'lifecycle'].includes(area) || !['GET', 'PUT'].includes(method)) throw new LmsRequestError('INVALID_RESPONSE');
+  return requestCustomJson(`/api/v1/users/self/custom_data/ssu_lms_todo/v1/${area === 'archives' ? 'archives/' + key : 'manual/' + key + '/lifecycle'}?ns=app.ssu-lms-todo`, method, signal, data);
+}
+
 function csrfToken(): string {
   try {
     const cookie = document.cookie.split(';').map(part => part.trim()).find(part => part.startsWith('_csrf_token='));

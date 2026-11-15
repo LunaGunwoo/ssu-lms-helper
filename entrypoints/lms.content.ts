@@ -1,3 +1,4 @@
+import { startPlannerDeletion, type DeleteActions } from '../src/lms/planner-delete';
 import { startPlannerEditing, type EditActions } from '../src/lms/planner-edit';
 import { startPlannerCreation } from '../src/lms/planner-create';
 import type { CreateActions } from '../src/ui/planner-form';
@@ -44,9 +45,14 @@ export default defineContentScript({
     let personal: ReturnType<typeof startPersonalSession> | undefined;
     let planner: ReturnType<typeof startPlannerSession> | undefined;
     let editing: ReturnType<typeof startPlannerEditing> | undefined;
+    let deleting: ReturnType<typeof startPlannerDeletion> | undefined;
+    const deleteActions: DeleteActions = {
+      async remove(id) { if (!deleting || state.edits?.[id]?.saving || state.edits?.[id]?.uncertain) return false; return deleting.remove(id); },
+      async recheck(id) { return deleting ? deleting.recheck(id) : false; },
+    };
     const editActions: EditActions = {
       read(id, signal) { if (!editing) throw new Error('ACCOUNT_CHANGED'); return editing.read(id, signal); },
-      async save(base, patch) { if (!editing) throw new Error('ACCOUNT_CHANGED'); return editing.save(base, patch, () => {
+      async save(base, patch) { if (state.deletions?.[base.id]?.saving || state.deletions?.[base.id]?.uncertain) return { status: 'failed' }; if (!editing) throw new Error('ACCOUNT_CHANGED'); return editing.save(base, patch, () => {
         if (patch.courseId) { const scope = readTermSelection(document); if (scope.status !== 'SELECTED' || scope.ids.join(',') !== state.termIds?.join(',') || !state.availableCourses?.some(c => c.id === patch.courseId)) throw new Error('COURSE_CHANGED'); }
       }); },
       async recheck(id) { if (!editing) throw new Error('ACCOUNT_CHANGED'); return editing.recheck(id); },
@@ -68,7 +74,7 @@ export default defineContentScript({
     let state: PanelState = { busy: false, message: '', assignments: emptySection(), videos: emptySection() };
     const courseNames = new Map<string, string>();
     const courseModes = new Map<string, boolean | undefined>();
-    const clearPlanner = () => { editing = undefined; delete state.edits; creation = undefined; delete state.creation; delete state.plannerAccount; delete state.availableCourses; courseNames.clear(); courseModes.clear(); state = { ...state, planner: emptySection() }; };
+    const clearPlanner = () => { deleting = undefined; delete state.deletions; editing = undefined; delete state.edits; creation = undefined; delete state.creation; delete state.plannerAccount; delete state.availableCourses; courseNames.clear(); courseModes.clear(); state = { ...state, planner: emptySection() }; };
     const paint = () => panel?.update({ ...state, videoLinks: { courses: new Map(courseModes), ...readVideoTools(document) } });
     const reset = (message: string, busy = false) => { state = { ...state, busy, message, assignments: emptySection(busy ? 'loading' : 'idle'), videos: emptySection(busy ? 'loading' : 'idle') }; paint(); };
     const clearPersonal = () => { personalController?.abort(); personalUser = ''; personal = undefined; delete state.personal; delete state.termIds; };
@@ -247,6 +253,7 @@ export default defineContentScript({
         });
         state.plannerAccount = user.id + ':' + user.loginId;
         const ownerPlanner = planner;
+        deleting = startPlannerDeletion(user, signal, deletions => { if (!signal.aborted) { state = { ...state, deletions }; paint(); } }, ownerPlanner, failAll);
         editing = startPlannerEditing(user, signal, edits => { if (!signal.aborted) { state = { ...state, edits }; paint(); } }, ownerPlanner, failAll);
         creation = startPlannerCreation(user, signal, value => { if (!signal.aborted) { state = { ...state, creation: value }; paint(); } }, note => ownerPlanner.accept(note), value => ownerPlanner.setCreating(value), failAll);
         if (personalUser !== user.id + ':' + user.loginId) {
@@ -265,7 +272,7 @@ export default defineContentScript({
         void reportReady();
         const generation = ++mountGeneration;
         void (async () => {
-          panel = await (panelPromise ??= createPanel(ctx, () => { if (!state.busy && !hasSavingChecks(state) && !state.creation?.saving) startSession(); }, (row, checked) => { if (!ctx.isInvalid && session && !session.signal.aborted) void checks.toggle(row, checked); }, loadDetail, openVideo, createActions, editActions));
+          panel = await (panelPromise ??= createPanel(ctx, () => { if (!state.busy && !hasSavingChecks(state) && !state.creation?.saving) startSession(); }, (row, checked) => { if (!ctx.isInvalid && session && !session.signal.aborted) void checks.toggle(row, checked); }, loadDetail, openVideo, createActions, editActions, deleteActions));
           if (generation !== mountGeneration || ctx.isInvalid || !isDashboard(document)) return;
           panel.mount(); startSession();
         })().catch(() => { initialized = false; logger.warn('UI', 'UNAVAILABLE'); });

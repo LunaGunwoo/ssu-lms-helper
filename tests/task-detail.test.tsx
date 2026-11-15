@@ -43,6 +43,16 @@ beforeEach(() => {
 afterEach(async () => { await act(async () => root.unmount()); document.body.innerHTML = ''; vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 const click = async (element: Element) => { await act(async () => { (element as HTMLElement).focus(); (element as HTMLElement).click(); }); };
 const trigger = (key: string) => [...container.querySelectorAll<HTMLButtonElement>('.task-trigger')].find(button => button.textContent?.includes(key))!;
+it('confirms deletion inside the detail, cancels without writing and closes after deletion', async () => {
+  const remove = vi.fn(async () => true), recheck = vi.fn(async () => false);
+  await act(async () => root.render(<TodoPanel state={state} refresh={() => {}} deleteActions={{ remove, recheck }} />));
+  await click(trigger(note.title)); await click(container.querySelector('[aria-label="개인 할 일 삭제"]')!);
+  expect(container.querySelector('[role="dialog"]')?.textContent).toContain('정말로 삭제 하시겠습니까?');
+  const button = (text: string) => [...container.querySelectorAll('button')].find(b => b.textContent === text)!;
+  await click(button('취소')); expect(remove).not.toHaveBeenCalled();
+  await click(container.querySelector('[aria-label="개인 할 일 삭제"]')!); await click(button('삭제'));
+  expect(remove).toHaveBeenCalledExactlyOnceWith('1'); expect(container.querySelector('[role="dialog"]')).toBeNull();
+});
 it('edits a personal note in place, retains its draft after closing and returns to updated details', async () => {
   const original: EditableNote = { id: '1', userId: '42', title: note.title, details: 'Memo', courseId: null, due: { kind: 'known', at: '2026-11-15T14:59:31Z' }, workflowState: 'active', courseLocked: false };
   let latest = { ...state, plannerAccount: 'fixture' };

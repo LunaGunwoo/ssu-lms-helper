@@ -1,4 +1,5 @@
 import { createPanel } from '../src/ui/panel';
+vi.mock('../src/lms/planner-delete', () => ({ startPlannerDeletion: vi.fn(() => ({ remove: vi.fn(async () => false), recheck: vi.fn(async () => false) })) }));
 vi.mock('../src/lms/planner-edit', async original => ({ ...await original<typeof import('../src/lms/planner-edit')>(), startPlannerEditing: vi.fn(() => ({ read: vi.fn(), save: vi.fn(), recheck: vi.fn() })) }));
 vi.mock('../src/lms/planner-create', async original => ({ ...await original<typeof import('../src/lms/planner-create')>(), startPlannerCreation: vi.fn(() => ({ submit: vi.fn(async () => false), recheck: vi.fn(async () => {}) })) }));
 const videoRuntime = vi.hoisted(() => ({ sendMessage: vi.fn() }));

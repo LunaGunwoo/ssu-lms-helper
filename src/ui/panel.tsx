@@ -1,3 +1,4 @@
+import type { DeleteActions } from '../lms/planner-delete';
 import type { EditActions } from '../lms/planner-edit';
 import type { EditDraft } from './planner-editor';
 import { PlannerForm, newPlannerDraft, type CreateActions } from './planner-form';
@@ -25,11 +26,16 @@ function Remaining({ row, clock }: { row: ReturnType<typeof sortedRows>[number];
   const label = row.due.kind === 'known' ? formatTime(row.due.at) + ' (한국 시간)' : text;
   return <span title={label} aria-label={text + ', ' + label} className={diff <= 0 ? 'expired' : diff < 3_600_000 ? 'urgent' : diff < 86_400_000 ? 'soon' : ''}>{text}</span>;
 }
-export function TodoPanel({ state, refresh, change, loadDetail, openVideo, createActions, editActions }: { state: PanelState; refresh: () => void; change?: (row: TaskRow, checked: boolean) => void; loadDetail?: DetailLoader; openVideo?: (row: TaskRow) => void; createActions?: CreateActions; editActions?: EditActions }) {
+export function TodoPanel({ state, refresh, change, loadDetail, openVideo, createActions, editActions, deleteActions }: { state: PanelState; refresh: () => void; change?: (row: TaskRow, checked: boolean) => void; loadDetail?: DetailLoader; openVideo?: (row: TaskRow) => void; createActions?: CreateActions; editActions?: EditActions; deleteActions?: DeleteActions }) {
   const [editDrafts, setEditDrafts] = useState<Record<string, EditDraft>>({});
   const [draft, setDraft] = useState(newPlannerDraft);
   const [createAnchor, setCreateAnchor] = useState<HTMLButtonElement | null>(null);
   useEffect(() => { setDraft(newPlannerDraft()); setCreateAnchor(null); setEditDrafts({}); }, [state.plannerAccount]);
+  useEffect(() => {
+    if (state.planner?.status !== 'confirmed') return;
+    const keys = new Set(state.planner.rows.map(row => row.key));
+    setEditDrafts(previous => Object.keys(previous).every(key => keys.has(key)) ? previous : Object.fromEntries(Object.entries(previous).filter(([key]) => keys.has(key))));
+  }, [state.planner]);
   const contentRef = useRef<HTMLDivElement>(null);
   const [tab, setTab] = useState<'todo' | 'handled'>('todo');
   const tabId = useId();
@@ -41,8 +47,8 @@ export function TodoPanel({ state, refresh, change, loadDetail, openVideo, creat
   const closeDetail = useCallback(() => setSelected(null), []);
   useEffect(() => { if (selected && (!detailRow || !selected.anchor.isConnected)) closeDetail(); }, [selected, detailRow, closeDetail]);
   const saving = hasSavingChecks(state) || !!state.creation?.saving;
-  const pending = saving || Object.values(state.edits ?? {}).some(edit => edit.uncertain) || !!state.creation?.unresolved.length || !!state.personal && state.personal.status !== 'saved' || Object.values(state.checks ?? {}).some(item => item.status !== 'saving');
-  const saveLabel = Object.values(state.edits ?? {}).some(edit => edit.uncertain) ? '수정 결과 확인 필요' : state.creation?.unresolved.length ? '추가 결과 확인 필요' : saving ? 'LMS에 저장 중' : pending ? 'LMS 저장 대기 · 항목별 안내를 확인해 주세요.' : 'LMS에 저장됨';
+  const pending = saving || Object.values(state.deletions ?? {}).some(item => item.uncertain) || Object.values(state.edits ?? {}).some(edit => edit.uncertain) || !!state.creation?.unresolved.length || !!state.personal && state.personal.status !== 'saved' || Object.values(state.checks ?? {}).some(item => item.status !== 'saving');
+  const saveLabel = Object.values(state.deletions ?? {}).some(item => item.uncertain) ? '삭제 결과 확인 필요' : Object.values(state.edits ?? {}).some(edit => edit.uncertain) ? '수정 결과 확인 필요' : state.creation?.unresolved.length ? '추가 결과 확인 필요' : saving ? 'LMS에 저장 중' : pending ? 'LMS 저장 대기 · 항목별 안내를 확인해 주세요.' : 'LMS에 저장됨';
   const listRef = useRef<HTMLDivElement>(null);
   const [canScrollUp, setCanScrollUp] = useState(false);
   const [canScrollDown, setCanScrollDown] = useState(false);
@@ -94,18 +100,19 @@ export function TodoPanel({ state, refresh, change, loadDetail, openVideo, creat
       }}><TaskText row={row} /></button>}</div>{check.saving ? <small role="status">LMS에 저장 중</small> : check.message ? <small role="alert">{check.message}</small> : row.note && <small>{row.note}</small>}{navigation?.status === 'loading' ? <small role="status">영상 링크 확인 중</small> : navigation?.status === 'failed' && <small role="alert">{navigation.message}{navigation.href && <> <a href={navigation.href} target="_blank" rel="noopener noreferrer">{navigation.linkLabel}</a></>}</small>}</td>
       <td data-label="남은 시간"><Remaining row={row} clock={clock} /></td>
     </tr>; })}</tbody></table></div></div> : complete && !state.busy && <p className="empty">{tab === 'handled' ? '처리함이 비어 있습니다.' : '표시할 할 일이 없습니다.'}</p>}</div>
+    {Object.entries(state.deletions ?? {}).filter(([, value]) => value.message).map(([key, value]) => <p key={'delete:' + key} className="notice" role="status">{value.message}{value.uncertain && key !== '_storage' && deleteActions && <button type="button" disabled={value.saving} onClick={() => { void deleteActions.recheck(key); }}>삭제 결과 다시 확인</button>}</p>)}
     {Object.entries(state.edits ?? {}).filter(([key, value]) => value.message && !rows.some(row => row.key === `planner:${key}`)).map(([key, value]) => <p key={key} className="notice" role="status">{value.message}</p>)}
     {state.creation && !state.creation.ready && state.creation.message && <p className="notice" role="alert">{state.creation.message}</p>}
     {state.creation?.unresolved.length ? <p className="notice" role="status">추가 결과 확인 필요 · + 버튼에서 목록을 다시 확인해 주세요.</p> : null}
     {createAnchor && contentRef.current && createActions && state.creation && <PlannerForm anchor={createAnchor} contentArea={contentRef.current.querySelector<HTMLElement>('.task-list') ?? contentRef.current.querySelector<HTMLElement>('.tabs')!} close={() => setCreateAnchor(null)} draft={draft} update={setDraft} courses={state.availableCourses ?? []} state={state.creation} actions={createActions} saved={() => { setCreateAnchor(null); setDraft(newPlannerDraft()); setTab('todo'); }} />}
-    {selected && detailRow && listRef.current && <TaskDetailPopover key={detailRow.key} row={detailRow} anchor={selected.anchor} contentArea={listRef.current} offsetX={selected.offsetX} id={detailId} close={closeDetail} editCache={editDrafts[detailRow.key]} editState={state.edits?.[detailRow.key.slice(8)]} updateEdit={value => setEditDrafts(previous => { const next = { ...previous }; if (value) next[detailRow.key] = value; else delete next[detailRow.key]; return next; })} courses={state.availableCourses ?? []} {...(editActions ? { editActions } : {})} {...(loadDetail ? { loadDetail } : {})} />}
+    {selected && detailRow && listRef.current && <TaskDetailPopover key={detailRow.key} row={detailRow} anchor={selected.anchor} contentArea={listRef.current} offsetX={selected.offsetX} id={detailId} close={closeDetail} mutationBusy={taskCheckState(detailRow, state).saving || taskCheckState(detailRow, state).disabled} deleteState={state.deletions?.[detailRow.key.slice(8)]} {...(deleteActions ? { deleteActions } : {})} editCache={editDrafts[detailRow.key]} editState={state.edits?.[detailRow.key.slice(8)]} updateEdit={value => setEditDrafts(previous => { const next = { ...previous }; if (value) next[detailRow.key] = value; else delete next[detailRow.key]; return next; })} courses={state.availableCourses ?? []} {...(editActions ? { editActions } : {})} {...(loadDetail ? { loadDetail } : {})} />}
   </section>;
 }
 
-export async function createPanel(ctx: ContentScriptContext, refresh: () => void, change?: (row: TaskRow, checked: boolean) => void, loadDetail?: DetailLoader, openVideo?: (row: TaskRow) => void, createActions?: CreateActions, editActions?: EditActions) {
+export async function createPanel(ctx: ContentScriptContext, refresh: () => void, change?: (row: TaskRow, checked: boolean) => void, loadDetail?: DetailLoader, openVideo?: (row: TaskRow) => void, createActions?: CreateActions, editActions?: EditActions, deleteActions?: DeleteActions) {
   const ui = await createShadowRootUi(ctx, { name: 'ssu-lms-todo', position: 'inline', anchor: '.xn-main-section', append: 'first', isolateEvents: true,
     onMount(container) { return createRoot(container); }, onRemove(root) { root?.unmount(); },
   });
   return { mount: () => ui.mount(), remove: () => ui.remove(), connected: () => ui.shadowHost.isConnected,
-    update: (state: PanelState) => ui.mounted?.render(<TodoPanel state={state} refresh={refresh} {...(change ? { change } : {})} {...(loadDetail ? { loadDetail } : {})} {...(openVideo ? { openVideo } : {})} {...(createActions ? { createActions } : {})} {...(editActions ? { editActions } : {})} />) };
+    update: (state: PanelState) => ui.mounted?.render(<TodoPanel state={state} refresh={refresh} {...(change ? { change } : {})} {...(loadDetail ? { loadDetail } : {})} {...(openVideo ? { openVideo } : {})} {...(createActions ? { createActions } : {})} {...(editActions ? { editActions } : {})} {...(deleteActions ? { deleteActions } : {})} />) };
 }
