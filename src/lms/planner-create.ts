@@ -1,0 +1,105 @@
+import { z } from 'zod';
+import { browser } from 'wxt/browser';
+import { accountKey } from '../personal/model';
+import { getJson, LmsRequestError, requestPlannerNote } from './client';
+import { getCurrentUser, type CurrentUser } from './current-user';
+import { getPlannerNotes, noteSchema, type PlannerNote } from './planner';
+
+export const plannerInputSchema = z.strictObject({ title: z.string().trim().min(1), details: z.string(), todoDate: z.iso.datetime(), courseId: z.string().regex(/^[1-9]\d*$/).nullable() });
+export type PlannerNoteInput = z.infer<typeof plannerInputSchema>;
+const journalSchema = z.object({ requestId: z.uuid(), account: z.string(), input: plannerInputSchema, stage: z.enum(['sending', 'uncertain', 'confirmed', 'dismissed']), noteId: z.string().regex(/^[1-9]\d*$/).optional() });
+type Journal = z.infer<typeof journalSchema>;
+export type CreationState = { ready: boolean; saving: boolean; unresolved: Journal[]; reviewed: boolean; message: string };
+export function koreaToday(now = new Date()) {
+  return new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Seoul', year: 'numeric', month: '2-digit', day: '2-digit' }).format(now) + 'T23:59';
+}
+export function koreaInput(value: string) {
+  if (!/^\d{4}-\d\d-\d\dT\d\d:\d\d$/.test(value)) throw new Error('예정 일시를 입력해 주세요.');
+  const date = new Date(value + ':00+09:00');
+  if (!Number.isFinite(date.valueOf()) || new Date(date.valueOf() + 9 * 3600000).toISOString().slice(0, 16) !== value) throw new Error('예정 일시를 확인해 주세요.');
+  return date.toISOString();
+}
+export function startPlannerCreation(user: CurrentUser, signal: AbortSignal, publish: (state: CreationState) => void, accept: (note: PlannerNote) => void, lock: (value: boolean) => void, fatal: () => void) {
+  let state: CreationState = { ready: false, saving: false, unresolved: [], reviewed: false, message: '' };
+  let account = '';
+  const key = (id: string) => `plannerCreate:${account}:${id}`;
+  const emit = () => { if (!signal.aborted) publish({ ...state, unresolved: [...state.unresolved] }); };
+  const verify = async () => { const current = await getCurrentUser(signal); signal.throwIfAborted(); if (current.id !== user.id || current.loginId !== user.loginId) throw new LmsRequestError('ACCOUNT_CHANGED'); };
+  const parse = (data: unknown): PlannerNote => {
+    const note = noteSchema.parse(data);
+    if (note.userId !== user.id) throw new LmsRequestError('ACCOUNT_CHANGED');
+    if (note.workflowState !== 'active' || note.due.kind !== 'known') throw new LmsRequestError('INVALID_RESPONSE');
+    return { ...note, markedComplete: false, override: null };
+  };
+  const persist = async (record: Journal) => { await browser.storage.local.set({ [key(record.requestId)]: record }); };
+  const failed = (error: unknown) => {
+    if (error instanceof LmsRequestError && ['AUTH_REQUIRED', 'ACCOUNT_CHANGED'].includes(error.code)) fatal();
+  };
+  const initialized = (async () => {
+    try {
+      account = await accountKey(user.id);
+      const values = await browser.storage.local.get(null);
+      for (const [name, value] of Object.entries(values)) {
+        if (!name.startsWith(`plannerCreate:${account}:`)) continue;
+        const record = journalSchema.parse(value);
+        if (record.account !== account || name !== key(record.requestId)) throw new Error('INVALID_JOURNAL');
+        if (record.stage === 'sending' || record.stage === 'uncertain') state.unresolved.push(record);
+      }
+      state.ready = true;
+    } catch { state.message = '추가 요청 기록을 읽지 못했습니다. 새로고침으로 다시 확인해 주세요.'; }
+    emit();
+  })();
+  return {
+    async submit(input: PlannerNoteInput, retry = false, validateContext: () => void = () => {}): Promise<boolean> {
+      if (!state.ready || state.saving || signal.aborted || state.unresolved.length && (!retry || !state.reviewed || state.unresolved.some(r => r.noteId))) return false;
+      const parsed = plannerInputSchema.parse(input);
+      if (new TextEncoder().encode(JSON.stringify(parsed)).length > 128 * 1024) throw new Error('입력 내용이 너무 큽니다.');
+      state.saving = true; state.message = ''; lock(true); emit();
+      let sent = false;
+      const record: Journal = { requestId: crypto.randomUUID(), account, input: parsed, stage: 'sending' };
+      try {
+        await verify();
+        validateContext();
+        if (retry) for (const old of state.unresolved) await persist({ ...old, stage: 'dismissed' });
+        state.unresolved = [];
+        await persist(record); signal.throwIfAborted();
+        validateContext();
+        sent = true;
+        const data = await requestPlannerNote(parsed, signal);
+        const note = parse(data); record.noteId = note.id;
+        // Keep the ID before the final profile check: a later auth/storage failure must not repeat POST.
+        await persist({ ...record, stage: 'uncertain' });
+        await verify();
+        await persist({ ...record, stage: 'confirmed' });
+        signal.throwIfAborted(); accept(note); return true;
+      } catch (error) {
+        if (!sent) await browser.storage.local.remove(key(record.requestId)).catch(() => {});
+        if (sent) { record.stage = 'uncertain'; state.unresolved = [record]; await persist(record).catch(() => {}); }
+        state.reviewed = false;
+        state.message = '저장하지 못했습니다. 연결과 입력을 확인한 뒤 다시 시도해 주세요.';
+        if (sent) state.message = '추가 결과 확인 필요 · 목록을 확인하기 전에는 다시 추가하지 않습니다.';
+        failed(error); return false;
+      } finally { state.saving = false; lock(false); emit(); }
+    },
+    async recheck() {
+      await initialized;
+      if (!state.ready || state.saving || signal.aborted) return;
+      state.saving = true; state.message = ''; lock(true); emit();
+      try {
+        await verify();
+        for (const record of state.unresolved.filter(r => r.noteId)) {
+          const note = parse(await getJson(`/api/v1/planner_notes/${record.noteId}`, signal));
+          if (note.id !== record.noteId) throw new LmsRequestError('INVALID_RESPONSE');
+          await verify(); await persist({ ...record, stage: 'confirmed' });
+          state.unresolved = state.unresolved.filter(r => r.requestId !== record.requestId);
+        }
+        const result = await getPlannerNotes(user, signal); await verify();
+        if (result.invalidItems) throw new LmsRequestError('INVALID_RESPONSE');
+        result.items.forEach(accept);
+        state.reviewed = true;
+        state.message = state.unresolved.length ? '목록을 다시 확인했습니다. 이미 추가된 항목이 있는지 확인해 주세요. 새로 추가하면 중복될 수 있습니다.' : '추가 결과를 확인했습니다.';
+      } catch (error) { state.reviewed = false; state.message = '목록을 다시 확인하지 못했습니다.'; failed(error); }
+      finally { state.saving = false; lock(false); emit(); }
+    },
+  };
+}

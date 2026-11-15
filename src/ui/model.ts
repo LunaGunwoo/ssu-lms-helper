@@ -1,3 +1,4 @@
+import type { CreationState } from '../lms/planner-create';
 import type { AssignmentDisplay } from '../lms/assignments';
 import type { PendingVideo } from '../lms/pending-videos';
 import type { CollectionReport } from '../lms/report';
@@ -12,7 +13,7 @@ export type TaskDetail = { title: string; due: TaskRow['due']; body: { kind: 'ht
 export type DetailLoader = (row: TaskRow, signal: AbortSignal) => Promise<TaskDetail>;
 export type VideoNavigation = { status: 'loading' } | { status: 'failed'; message: string; href: string | null; linkLabel: string };
 export type Section = { status: 'loading' | 'idle' | 'confirmed' | 'partial' | 'failed'; rows: TaskRow[]; checkedAt?: number };
-export type PanelState = { busy: boolean; message: string; assignments: Section; videos: Section; planner?: Section; personal?: PersonalView; termIds?: string[]; checks?: CheckOperations; videoLinks?: VideoLinkContext; videoNavigation?: Record<string, VideoNavigation> };
+export type PanelState = { creation?: CreationState; plannerAccount?: string; availableCourses?: { id: string; name: string }[]; busy: boolean; message: string; assignments: Section; videos: Section; planner?: Section; personal?: PersonalView; termIds?: string[]; checks?: CheckOperations; videoLinks?: VideoLinkContext; videoNavigation?: Record<string, VideoNavigation> };
 export const emptySection = (status: Section['status'] = 'idle'): Section => ({ status, rows: [] });
 export function assignmentSection(report: CollectionReport<AssignmentDisplay>): Section {
   return { status: report.status, checkedAt: report.checkedAt, rows: report.items.map(item => ({

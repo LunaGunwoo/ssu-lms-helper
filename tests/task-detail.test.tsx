@@ -42,6 +42,26 @@ beforeEach(() => {
 afterEach(async () => { await act(async () => root.unmount()); document.body.innerHTML = ''; vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 const click = async (element: Element) => { await act(async () => { (element as HTMLElement).focus(); (element as HTMLElement).click(); }); };
 const trigger = (key: string) => [...container.querySelectorAll<HTMLButtonElement>('.task-trigger')].find(button => button.textContent?.includes(key))!;
+it('opens the creation form, preserves its draft across dismissal, and submits Korea time once', async () => {
+  const submit = vi.fn(async () => true), recheck = vi.fn();
+  const latest = { ...state, plannerAccount: 'fixture', availableCourses: [{ id: '1', name: 'Fixture course' }], creation: { ready: true, saving: false, unresolved: [], reviewed: false, message: '' } };
+  await act(async () => root.render(<TodoPanel state={latest} refresh={() => {}} createActions={{ submit, recheck }} />));
+  await click(container.querySelector('[aria-label="개인 할 일 추가"]')!);
+  const input = container.querySelector('form input') as HTMLInputElement;
+  expect(document.activeElement).toBe(input);
+  const set = (element: HTMLInputElement, value: string) => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(element, value); element.dispatchEvent(new Event('input', { bubbles: true })); };
+  await act(async () => set(input, 'Fixture created note'));
+  await click(container.querySelector('[aria-label="상세 닫기"]')!);
+  await click(container.querySelector('[aria-label="개인 할 일 추가"]')!);
+  expect((container.querySelector('form input') as HTMLInputElement).value).toBe('Fixture created note');
+  await act(async () => set(container.querySelector('[type="datetime-local"]')!, '2026-11-15T23:59'));
+  const submitButton = container.querySelector<HTMLButtonElement>('.task-detail-heading button[type="submit"]')!;
+  expect(submitButton.form).toBe(container.querySelector('form'));
+  expect(submitButton.nextElementSibling?.getAttribute('aria-label')).toBe('상세 닫기');
+  await act(async () => { submitButton.click(); submitButton.click(); });
+  expect(submit).toHaveBeenCalledExactlyOnceWith({ title: 'Fixture created note', details: '', courseId: null, todoDate: '2026-11-15T14:59:00.000Z' }, false);
+  expect(container.querySelector('form')).toBeNull();
+});
 
 it('opens a plain personal memo outside the scrolling list without another API request', async () => {
   const loadDetail = vi.fn(); await act(async () => root.render(<TodoPanel state={state} refresh={() => {}} loadDetail={loadDetail} />));

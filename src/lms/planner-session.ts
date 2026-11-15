@@ -12,11 +12,12 @@ export function startPlannerSession(user: CurrentUser, signal: AbortSignal, publ
   let generation = 0;
   let lastRead = 0;
   const saving = new Set<string>();
+  let creating = false;
   const fatal = () => { if (!signal.aborted) publish({ status: 'failed', items: [], checkedAt: Date.now(), fatal: true }); };
   const emit = () => { if (!signal.aborted) publish({ ...report, items: [...notes.values()] }); };
   const cancelRead = () => { generation++; reading?.abort(); reading = undefined; };
   const refresh = async (background = true) => {
-    if (signal.aborted || reading || saving.size) return;
+    if (signal.aborted || reading || saving.size || creating) return;
     const current = ++generation;
     reading = new AbortController(); lastRead = Date.now();
     const requestSignal = AbortSignal.any([signal, reading.signal]);
@@ -38,6 +39,8 @@ export function startPlannerSession(user: CurrentUser, signal: AbortSignal, publ
   void refresh(false);
   return {
     refresh,
+    setCreating(value: boolean) { creating = value; if (value) cancelRead(); },
+    accept(note: PlannerNote) { if (!signal.aborted && !notes.has(note.id)) { notes.set(note.id, note); emit(); } },
     async set(id: string, checked: boolean): Promise<CheckResult> {
       const note = notes.get(id);
       if (signal.aborted || !note || saving.has(id)) throw new LmsRequestError('INVALID_RESPONSE');

@@ -5,7 +5,7 @@ import { getCurrentUser, type CurrentUser } from './current-user';
 import { dateSchema } from './values';
 import type { CollectionReport } from './report';
 
-const noteSchema = z.object({
+export const noteSchema = z.object({
   id: lmsIdSchema,
   user_id: lmsIdSchema,
   title: z.string().trim().min(1),

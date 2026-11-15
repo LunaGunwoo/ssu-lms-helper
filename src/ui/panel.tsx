@@ -1,5 +1,6 @@
+import { PlannerForm, newPlannerDraft, type CreateActions } from './planner-form';
 import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { RefreshCw, CloudCheck, CloudUpload } from 'lucide-react';
+import { RefreshCw, CloudCheck, CloudUpload, Plus } from 'lucide-react';
 import { createCountdownClock, formatRemaining, type CountdownClock } from './remaining';
 import { createRoot } from 'react-dom/client';
 import { createShadowRootUi } from 'wxt/utils/content-script-ui/shadow-root';
@@ -22,7 +23,11 @@ function Remaining({ row, clock }: { row: ReturnType<typeof sortedRows>[number];
   const label = row.due.kind === 'known' ? formatTime(row.due.at) + ' (한국 시간)' : text;
   return <span title={label} aria-label={text + ', ' + label} className={diff <= 0 ? 'expired' : diff < 3_600_000 ? 'urgent' : diff < 86_400_000 ? 'soon' : ''}>{text}</span>;
 }
-export function TodoPanel({ state, refresh, change, loadDetail, openVideo }: { state: PanelState; refresh: () => void; change?: (row: TaskRow, checked: boolean) => void; loadDetail?: DetailLoader; openVideo?: (row: TaskRow) => void }) {
+export function TodoPanel({ state, refresh, change, loadDetail, openVideo, createActions }: { state: PanelState; refresh: () => void; change?: (row: TaskRow, checked: boolean) => void; loadDetail?: DetailLoader; openVideo?: (row: TaskRow) => void; createActions?: CreateActions }) {
+  const [draft, setDraft] = useState(newPlannerDraft);
+  const [createAnchor, setCreateAnchor] = useState<HTMLButtonElement | null>(null);
+  useEffect(() => { setDraft(newPlannerDraft()); setCreateAnchor(null); }, [state.plannerAccount]);
+  const contentRef = useRef<HTMLDivElement>(null);
   const [tab, setTab] = useState<'todo' | 'handled'>('todo');
   const tabId = useId();
   const lists = useMemo(() => personalRows(state), [state.assignments.rows, state.videos.rows, state.planner?.rows, state.personal, state.termIds, state.checks, state.videoLinks]);
@@ -32,9 +37,9 @@ export function TodoPanel({ state, refresh, change, loadDetail, openVideo }: { s
   const detailRow = rows.find(row => row.key === selected?.key && row.type !== '동영상');
   const closeDetail = useCallback(() => setSelected(null), []);
   useEffect(() => { if (selected && (!detailRow || !selected.anchor.isConnected)) closeDetail(); }, [selected, detailRow, closeDetail]);
-  const saving = hasSavingChecks(state);
-  const pending = saving || !!state.personal && state.personal.status !== 'saved' || Object.values(state.checks ?? {}).some(item => item.status !== 'saving');
-  const saveLabel = saving ? 'LMS에 저장 중' : pending ? 'LMS 저장 대기 · 항목별 안내를 확인해 주세요.' : 'LMS에 저장됨';
+  const saving = hasSavingChecks(state) || !!state.creation?.saving;
+  const pending = saving || !!state.creation?.unresolved.length || !!state.personal && state.personal.status !== 'saved' || Object.values(state.checks ?? {}).some(item => item.status !== 'saving');
+  const saveLabel = state.creation?.unresolved.length ? '추가 결과 확인 필요' : saving ? 'LMS에 저장 중' : pending ? 'LMS 저장 대기 · 항목별 안내를 확인해 주세요.' : 'LMS에 저장됨';
   const listRef = useRef<HTMLDivElement>(null);
   const [canScrollUp, setCanScrollUp] = useState(false);
   const [canScrollDown, setCanScrollDown] = useState(false);
@@ -61,8 +66,8 @@ export function TodoPanel({ state, refresh, change, loadDetail, openVideo }: { s
   useEffect(() => { clock.setDeadlines(rows.flatMap(row => row.due.kind === 'known' ? [Date.parse(row.due.at)] : [])); }, [clock, rows]);
   const refreshed = [state.assignments, state.videos].map((part, index) => (index ? '동영상' : '과제') + ': ' + (part.checkedAt === undefined ? '아직 조회하지 않음' : formatTime(part.checkedAt))).join('\n');
   const complete = state.assignments.status === 'confirmed' && state.videos.status === 'confirmed' && (!state.planner || state.planner.status === 'confirmed');
-  return <section className="todo-panel" aria-label="나의 학습 TODO" aria-busy={state.busy}>
-    <header><h2>나의 학습 TODO</h2><div className="summary" aria-live="polite"><span>{sectionLabel('과제', { ...state.assignments, rows: rows.filter(r => r.type === '과제') })}</span><span>{sectionLabel('동영상', { ...state.videos, rows: rows.filter(r => r.type === '동영상') })}</span>{state.planner && <span>{sectionLabel('개인', { ...state.planner, rows: rows.filter(r => r.type === '개인') })}</span>}</div>{(state.personal || state.planner) && <span className="save-state" title={saveLabel} aria-label={saveLabel}>{pending ? <CloudUpload size={16} /> : <CloudCheck size={16} />}</span>}<button className="refresh" disabled={state.busy || saving} onClick={refresh} aria-label={state.busy ? '새로고침 중' : '새로고침'} title={saving ? '할 일 저장 중' : state.busy ? '새로고침 중' : '새로고침\n' + refreshed}>
+  return <section ref={contentRef} className="todo-panel" aria-label="나의 학습 TODO" aria-busy={state.busy}>
+    <header><h2>나의 학습 TODO</h2><div className="summary" aria-live="polite"><span>{sectionLabel('과제', { ...state.assignments, rows: rows.filter(r => r.type === '과제') })}</span><span>{sectionLabel('동영상', { ...state.videos, rows: rows.filter(r => r.type === '동영상') })}</span>{state.planner && <span>{sectionLabel('개인', { ...state.planner, rows: rows.filter(r => r.type === '개인') })}</span>}</div>{(state.personal || state.planner) && <span className="save-state" title={saveLabel} aria-label={saveLabel}>{pending ? <CloudUpload size={16} /> : <CloudCheck size={16} />}</span>}{createActions && <button type="button" className="refresh" aria-label="개인 할 일 추가" title="개인 할 일 추가" aria-haspopup="dialog" aria-expanded={!!createAnchor} disabled={!state.creation?.ready} onClick={event => { setSelected(null); setCreateAnchor(createAnchor ? null : event.currentTarget); }}><Plus size={20} /></button>}<button className="refresh" disabled={state.busy || saving} onClick={refresh} aria-label={state.busy ? '새로고침 중' : '새로고침'} title={saving ? '할 일 저장 중' : state.busy ? '새로고침 중' : '새로고침\n' + refreshed}>
       <RefreshCw aria-hidden="true" className={state.busy ? 'spinning' : ''} size={22} strokeWidth={2} />
     </button></header>
     <div className="tabs" role="tablist" aria-label="학습 목록 분류">{(['todo', 'handled'] as const).map(value => <button key={value} id={`${tabId}-${value}`} role="tab" aria-controls={`${tabId}-panel`} tabIndex={tab === value ? 0 : -1} aria-selected={tab === value} onClick={() => setTab(value)} onKeyDown={event => {
@@ -78,6 +83,7 @@ export function TodoPanel({ state, refresh, change, loadDetail, openVideo }: { s
     {state.planner && ['partial', 'failed'].includes(state.planner.status) && <p className="notice">개인 할 일의 일부 정보를 확인하지 못했습니다.</p>}
     <div role="tabpanel" id={`${tabId}-panel`} aria-labelledby={`${tabId}-${tab}`}>{rows.length ? <div className="task-list-frame" data-fade-top={canScrollUp} data-fade-bottom={canScrollDown}><div ref={listRef} className="task-list" role="region" aria-label="학습 목록" tabIndex={0}><table><thead><tr><th>과목 / 할 일</th><th>남은 시간</th></tr></thead><tbody>{rows.map(row => { const check = taskCheckState(row, state); const navigation = state.videoNavigation?.[row.key]; return <tr key={row.key} aria-busy={check.saving || navigation?.status === 'loading'}>
       <td><div className="task-main"><input type="checkbox" aria-label={`${row.title} ${check.checked ? '개인 처리 해제' : '개인 처리'}`} aria-checked={check.checked === null ? 'mixed' : check.checked} checked={check.checked === true} ref={input => { if (input) input.indeterminate = check.checked === null; }} disabled={!change || check.saving || check.checked === null || row.type !== '개인' && (!state.personal || state.busy)} title={check.saving ? 'LMS에 저장 중' : check.checked === null ? '완료 여부 확인 필요' : undefined} onChange={() => change?.(row, check.checked !== true)} />{row.type === '동영상' ? row.href ? <a className="task-link" href={row.href} target="_blank" rel="noopener noreferrer" title={`${row.courseName}\n${row.title}`}><TaskText row={row} /></a> : <button type="button" className="task-link task-trigger video-trigger" title={`${row.courseName}\n${row.title} · 새 탭으로 열기`} disabled={!openVideo || navigation?.status === 'loading'} onClick={() => openVideo?.(row)}><TaskText row={row} /></button> : <button type="button" className={`task-link task-trigger${row.type === '개인' ? ' planner-task' : ''}`} aria-haspopup="dialog" aria-expanded={selected?.key === row.key} aria-controls={selected?.key === row.key ? detailId : undefined} title={`${row.courseName}\n${row.title}`} onClick={event => {
+        setCreateAnchor(null);
         const anchor = event.currentTarget;
         const bounds = anchor.getBoundingClientRect();
         const offsetX = event.detail > 0 ? Math.max(0, Math.min(bounds.width, event.clientX - bounds.left)) : null;
@@ -85,14 +91,17 @@ export function TodoPanel({ state, refresh, change, loadDetail, openVideo }: { s
       }}><TaskText row={row} /></button>}</div>{check.saving ? <small role="status">LMS에 저장 중</small> : check.message ? <small role="alert">{check.message}</small> : row.note && <small>{row.note}</small>}{navigation?.status === 'loading' ? <small role="status">영상 링크 확인 중</small> : navigation?.status === 'failed' && <small role="alert">{navigation.message}{navigation.href && <> <a href={navigation.href} target="_blank" rel="noopener noreferrer">{navigation.linkLabel}</a></>}</small>}</td>
       <td data-label="남은 시간"><Remaining row={row} clock={clock} /></td>
     </tr>; })}</tbody></table></div></div> : complete && !state.busy && <p className="empty">{tab === 'handled' ? '처리함이 비어 있습니다.' : '표시할 할 일이 없습니다.'}</p>}</div>
+    {state.creation && !state.creation.ready && state.creation.message && <p className="notice" role="alert">{state.creation.message}</p>}
+    {state.creation?.unresolved.length ? <p className="notice" role="status">추가 결과 확인 필요 · + 버튼에서 목록을 다시 확인해 주세요.</p> : null}
+    {createAnchor && contentRef.current && createActions && state.creation && <PlannerForm anchor={createAnchor} contentArea={contentRef.current.querySelector<HTMLElement>('.task-list') ?? contentRef.current.querySelector<HTMLElement>('.tabs')!} close={() => setCreateAnchor(null)} draft={draft} update={setDraft} courses={state.availableCourses ?? []} state={state.creation} actions={createActions} saved={() => { setCreateAnchor(null); setDraft(newPlannerDraft()); setTab('todo'); }} />}
     {selected && detailRow && listRef.current && <TaskDetailPopover key={detailRow.key} row={detailRow} anchor={selected.anchor} contentArea={listRef.current} offsetX={selected.offsetX} id={detailId} close={closeDetail} {...(loadDetail ? { loadDetail } : {})} />}
   </section>;
 }
 
-export async function createPanel(ctx: ContentScriptContext, refresh: () => void, change?: (row: TaskRow, checked: boolean) => void, loadDetail?: DetailLoader, openVideo?: (row: TaskRow) => void) {
+export async function createPanel(ctx: ContentScriptContext, refresh: () => void, change?: (row: TaskRow, checked: boolean) => void, loadDetail?: DetailLoader, openVideo?: (row: TaskRow) => void, createActions?: CreateActions) {
   const ui = await createShadowRootUi(ctx, { name: 'ssu-lms-todo', position: 'inline', anchor: '.xn-main-section', append: 'first', isolateEvents: true,
     onMount(container) { return createRoot(container); }, onRemove(root) { root?.unmount(); },
   });
   return { mount: () => ui.mount(), remove: () => ui.remove(), connected: () => ui.shadowHost.isConnected,
-    update: (state: PanelState) => ui.mounted?.render(<TodoPanel state={state} refresh={refresh} {...(change ? { change } : {})} {...(loadDetail ? { loadDetail } : {})} {...(openVideo ? { openVideo } : {})} />) };
+    update: (state: PanelState) => ui.mounted?.render(<TodoPanel state={state} refresh={refresh} {...(change ? { change } : {})} {...(loadDetail ? { loadDetail } : {})} {...(openVideo ? { openVideo } : {})} {...(createActions ? { createActions } : {})} />) };
 }

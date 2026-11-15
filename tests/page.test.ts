@@ -1,4 +1,5 @@
 import { createPanel } from '../src/ui/panel';
+vi.mock('../src/lms/planner-create', async original => ({ ...await original<typeof import('../src/lms/planner-create')>(), startPlannerCreation: vi.fn(() => ({ submit: vi.fn(async () => false), recheck: vi.fn(async () => {}) })) }));
 const videoRuntime = vi.hoisted(() => ({ sendMessage: vi.fn() }));
 vi.mock('wxt/browser', () => ({ browser: { runtime: videoRuntime } }));
 vi.mock('../src/personal/session', () => ({ startPersonalSession: vi.fn(() => ({ sync: vi.fn(), set: vi.fn(), setAndWait: vi.fn(async () => ({ status: 'saved' })) })) }));

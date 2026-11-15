@@ -69,6 +69,11 @@ function csrfToken(): string {
   throw new LmsRequestError('AUTH_REQUIRED');
 }
 
+export async function requestPlannerNote(input: { title: string; details: string; todoDate: string; courseId: string | null }, signal: AbortSignal): Promise<unknown> {
+  const body = { title: input.title, details: input.details, todo_date: input.todoDate, ...(input.courseId ? { course_id: input.courseId } : {}) };
+  return (await requestJsonPage('/api/v1/planner_notes', signal, { Accept: 'application/json', 'X-Requested-With': 'XMLHttpRequest', 'X-CSRF-Token': csrfToken(), 'Content-Type': 'application/json' }, { method: 'POST', body: JSON.stringify(body) })).data;
+}
+
 export async function requestPlannerNoteOverride(overrideId: string | null, noteId: string, markedComplete: boolean, dismissed: boolean, signal: AbortSignal): Promise<unknown> {
   if ((overrideId !== null && !lmsIdSchema.safeParse(overrideId).success) || !lmsIdSchema.safeParse(noteId).success || typeof markedComplete !== 'boolean' || typeof dismissed !== 'boolean') throw new LmsRequestError('INVALID_RESPONSE');
   const path = `/api/v1/planner/overrides${overrideId === null ? '' : '/' + overrideId}`;
