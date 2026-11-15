@@ -42,3 +42,14 @@ it('uses backend progress to lock only queued source items, and blocks unknown p
   expect(h.save).not.toHaveBeenCalled(); expect(hasSavingChecks(h.state())).toBe(true);
   expect(taskCheckState(note, h.state()).saving).toBe(false);
 });
+
+it('blocks completion during editing or uncertain recovery without locking other items', async () => {
+  const h = setup();
+  h.update({ edits: { '3': { saving: true, uncertain: false, message: '' } } });
+  await h.checks.toggle(note, true);
+  expect(h.save).not.toHaveBeenCalled(); expect(hasSavingChecks(h.state())).toBe(true);
+  expect(taskCheckState(row, h.state()).saving).toBe(false);
+  h.update({ edits: { '3': { saving: false, uncertain: true, message: 'Check result' } } });
+  await h.checks.toggle(note, true);
+  expect(h.save).not.toHaveBeenCalled(); expect(taskCheckState(note, h.state()).disabled).toBe(true);
+});

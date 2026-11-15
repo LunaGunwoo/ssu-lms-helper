@@ -7,15 +7,16 @@ export type CheckResult = { status: 'saved' | 'local' | 'failed' | 'uncertain'; 
 export type CheckCommand = { row: TaskRow; checked: boolean; record?: PersonalRecord };
 
 export function taskCheckState(row: TaskRow, state: PanelState) {
+  const editing = row.type === '개인' ? state.edits?.[row.key.slice(8)] : undefined;
   const operation = state.checks?.[row.key];
   const source = row.type === '개인' ? undefined : state.personal?.itemStates?.find(item => item.key === row.key);
   const current = row.type === '개인' ? state.planner?.rows.find(item => item.key === row.key) ?? row : row;
   const checked = operation?.checked ?? (current.type === '개인' ? current.markedComplete : state.personal?.records.some(record => record.snapshot.key === row.key && record.value === 'handled') ?? false);
-  return { checked, saving: operation?.status === 'saving' || source?.status === 'saving',
-    message: operation?.message ?? (source?.status === 'uncertain' ? '저장 결과 확인 필요' : source?.status === 'failed' ? '이 기기에 저장됨 · LMS 저장 대기' : '') };
+  return { checked, disabled: !!editing?.uncertain, saving: editing?.saving || operation?.status === 'saving' || source?.status === 'saving',
+    message: (editing?.message || operation?.message) ?? (source?.status === 'uncertain' ? '저장 결과 확인 필요' : source?.status === 'failed' ? '이 기기에 저장됨 · LMS 저장 대기' : '') };
 }
 export function hasSavingChecks(state: PanelState) {
-  return Object.values(state.checks ?? {}).some(item => item.status === 'saving') || !!state.personal?.itemStates?.some(item => item.status === 'saving');
+  return Object.values(state.edits ?? {}).some(edit => edit.saving) || Object.values(state.checks ?? {}).some(item => item.status === 'saving') || !!state.personal?.itemStates?.some(item => item.status === 'saving');
 }
 
 // One controller per account session. Both storage paths share the same interaction rules.
@@ -32,7 +33,7 @@ export function createTaskChecks(getState: () => PanelState, save: (command: Che
     },
     async toggle(row: TaskRow, checked: boolean) {
       const state = getState();
-      if (operations[row.key]?.status === 'saving' || taskCheckState(row, state).saving || taskCheckState(row, state).checked === null) return;
+      if (operations[row.key]?.status === 'saving' || taskCheckState(row, state).saving || taskCheckState(row, state).checked === null || taskCheckState(row, state).disabled) return;
       const current = generation;
       operations[row.key] = { row, checked, status: 'saving' }; update();
       try {

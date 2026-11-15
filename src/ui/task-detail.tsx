@@ -1,5 +1,7 @@
+import { PlannerEditor, type EditDraft } from './planner-editor';
+import type { EditActions, EditState } from '../lms/planner-edit';
 import { useEffect, useId, useMemo, useState } from 'react';
-import { RefreshCw } from 'lucide-react';
+import { RefreshCw, Pencil } from 'lucide-react';
 import { TaskPopover } from './task-popover';
 import { LmsRequestError } from '../lms/client';
 import { assignmentBody } from './detail-content';
@@ -7,10 +9,11 @@ import { formatTime, type DetailLoader, type TaskDetail, type TaskRow } from './
 import './task-detail.css';
 
 type Result = { status: 'loading' } | { status: 'ready'; detail: TaskDetail } | { status: 'failed'; message: string };
-export function TaskDetailPopover({ row, anchor, contentArea, offsetX, id, close, loadDetail }: {
-  row: TaskRow; anchor: HTMLButtonElement; contentArea: HTMLElement; offsetX: number | null; id: string; close: () => void; loadDetail?: DetailLoader;
+export function TaskDetailPopover({ row, anchor, contentArea, offsetX, id, close, loadDetail, editActions, editState, editCache, updateEdit, courses = [] }: {
+  row: TaskRow; anchor: HTMLButtonElement; contentArea: HTMLElement; offsetX: number | null; id: string; close: () => void; loadDetail?: DetailLoader; editActions?: EditActions; editState?: EditState | undefined; editCache?: EditDraft | undefined; updateEdit?: (value: EditDraft | undefined) => void; courses?: { id: string; name: string }[];
 }) {
   const headingId = useId();
+  const [editing, setEditing] = useState(false);
   const [result, setResult] = useState<Result>({ status: 'loading' });
   const [retry, setRetry] = useState(0);
   useEffect(() => {
@@ -32,7 +35,8 @@ export function TaskDetailPopover({ row, anchor, contentArea, offsetX, id, close
   const html = useMemo(() => detail?.body.kind === 'html' ? assignmentBody(detail.body.value, row.href!) : '', [detail?.body.kind, detail?.body.value, row.href]);
   const date = detail?.due ?? row.due;
   const dateText = date.kind === 'known' ? formatTime(date.at) : date.kind === 'none' ? '지정되지 않음' : '확인 필요';
-  return <TaskPopover anchor={anchor} contentArea={contentArea} offsetX={offsetX} id={id} headingId={headingId} title={row.type === '과제' ? <a href={row.href} target="_blank" rel="noopener noreferrer">{detail?.title ?? row.title}</a> : row.title} close={close}>
+  if (editing && row.type === '개인' && editActions && updateEdit) return <PlannerEditor noteId={row.key.slice(8)} anchor={anchor} contentArea={contentArea} offsetX={offsetX} close={close} cache={editCache} update={updateEdit} actions={editActions} state={editState} courses={courses} saved={() => { updateEdit(undefined); setEditing(false); }} />;
+  return <TaskPopover anchor={anchor} contentArea={contentArea} offsetX={offsetX} id={id} headingId={headingId} title={row.type === '과제' ? <a href={row.href} target="_blank" rel="noopener noreferrer">{detail?.title ?? row.title}</a> : row.title} close={close} headerAction={row.type === '개인' && editActions ? <button type="button" className="task-detail-retry" aria-label="개인 할 일 수정" title="수정" disabled={editState?.saving} onClick={() => setEditing(true)}><Pencil size={16} /></button> : undefined}>
         <div className="task-detail-content">
           <p className="task-detail-date">{row.type === '개인' ? '예정 일시' : '마감'}: {dateText}{date.kind === 'known' ? ' (한국 시간)' : ''}</p>
           <div className="task-detail-course"><span>과목</span>{row.courseId ? <a href={`https://canvas.ssu.ac.kr/courses/${row.courseId}`} target="_blank" rel="noopener noreferrer">{row.courseName}</a> : <span>{row.courseName}</span>}</div>

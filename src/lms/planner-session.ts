@@ -39,6 +39,10 @@ export function startPlannerSession(user: CurrentUser, signal: AbortSignal, publ
   void refresh(false);
   return {
     refresh,
+    acquire(id: string) { if (signal.aborted || saving.has(id)) throw new LmsRequestError('INVALID_RESPONSE'); saving.add(id); cancelRead(); },
+    release(id: string) { saving.delete(id); },
+    removeContent(id: string) { if (!signal.aborted) { notes.delete(id); emit(); } },
+    updateContent(note: Omit<PlannerNote, 'markedComplete' | 'override'>) { if (!signal.aborted) { const old = notes.get(note.id); notes.set(note.id, { ...note, markedComplete: old?.markedComplete ?? null, override: old?.override ?? null }); emit(); } },
     setCreating(value: boolean) { creating = value; if (value) cancelRead(); },
     accept(note: PlannerNote) { if (!signal.aborted && !notes.has(note.id)) { notes.set(note.id, note); emit(); } },
     async set(id: string, checked: boolean): Promise<CheckResult> {

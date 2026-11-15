@@ -15,6 +15,16 @@ beforeEach(() => {
   vi.mocked(setPlannerNoteCompletion).mockReset();
 });
 afterEach(() => { controller.abort(); expect(vi.getTimerCount()).toBe(0); vi.restoreAllMocks(); vi.useRealTimers(); });
+it('shares per-item write locks and keeps completion metadata when content changes', async () => {
+  server[0] = { ...server[0]!, markedComplete: true, override: { id: '81', dismissed: true } };
+  const publish = vi.fn(); const session = startPlannerSession(user, controller.signal, publish); await vi.advanceTimersByTimeAsync(0);
+  session.acquire('1');
+  await expect(session.set('1', false)).rejects.toBeInstanceOf(LmsRequestError);
+  expect(() => session.acquire('1')).toThrow();
+  session.updateContent({ ...note(), title: 'Edited' });
+  expect(publish.mock.calls.at(-1)![0].items[0]).toMatchObject({ title: 'Edited', markedComplete: true, override: { id: '81', dismissed: true } });
+  session.release('1'); expect(() => session.acquire('2')).not.toThrow(); session.release('2');
+});
 it('polls only visible pages, refreshes on return after 30s and keeps cached rows on an ordinary failure', async () => {
   const publish = vi.fn(); startPlannerSession(user, controller.signal, publish); await vi.advanceTimersByTimeAsync(0);
   expect(reportPlannerNotes).toHaveBeenCalledOnce();

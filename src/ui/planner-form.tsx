@@ -13,8 +13,13 @@ export function PlannerForm({ anchor, contentArea, close, draft, update, courses
     try { if (await actions.submit({ title: draft.title, details: draft.details, todoDate: koreaInput(draft.date), courseId: draft.courseId || null }, state.unresolved.length > 0)) saved(); }
     catch { setError('제목과 예정 일시, 입력 크기를 확인해 주세요.'); }
     finally { guard.current = false; }
-  }}><fieldset disabled={state.saving}><label>제목<input required value={draft.title} onChange={e => update({ ...draft, title: e.target.value })} /></label><label>예정 일시 (한국 시간)<input required type="datetime-local" step="60" value={draft.date} onChange={e => update({ ...draft, date: e.target.value })} /></label><label>과목<select value={draft.courseId} onChange={e => update({ ...draft, courseId: e.target.value })}><option value="">공통</option>{missingCourse && <option value={draft.courseId}>선택한 과목을 다시 확인해 주세요.</option>}{courses.map(c => <option value={c.id} key={c.id}>{c.name}</option>)}</select></label><label>메모<textarea rows={3} value={draft.details} onChange={e => update({ ...draft, details: e.target.value })} /></label></fieldset>
+  }}><PlannerFields draft={draft} update={update} courses={courses} disabled={state.saving} />
     {missingCourse && <p role="alert">현재 학기의 과목이나 공통을 다시 선택해 주세요.</p>}{error && <p role="alert">{error}</p>}{state.message && <p role="status">{state.message}</p>}
     {state.unresolved.length > 0 && <button type="button" disabled={state.saving} onClick={() => { void actions.recheck(); }}>목록 다시 확인</button>}
   </form></TaskPopover>;
+}
+
+export function PlannerFields({ draft, update, courses, disabled, dateRequired = true, courseLocked = false }: { draft: PlannerDraft; update: (draft: PlannerDraft) => void; courses: { id: string; name: string }[]; disabled: boolean; dateRequired?: boolean; courseLocked?: boolean }) {
+ const missingCourse = !!draft.courseId && !courses.some(c => c.id === draft.courseId);
+ return <fieldset disabled={disabled}><label>제목<input required value={draft.title} onChange={e => update({ ...draft, title: e.target.value })} /></label><label>예정 일시 (한국 시간)<input required={dateRequired} type="datetime-local" step="60" value={draft.date} onChange={e => update({ ...draft, date: e.target.value })} /></label><label>과목<select disabled={courseLocked} value={draft.courseId} onChange={e => update({ ...draft, courseId: e.target.value })}><option value="">공통</option>{missingCourse && <option value={draft.courseId}>선택한 과목을 다시 확인해 주세요.</option>}{courses.map(c => <option value={c.id} key={c.id}>{c.name}</option>)}</select></label><label>메모<textarea rows={3} value={draft.details} onChange={e => update({ ...draft, details: e.target.value })} /></label></fieldset>;
 }

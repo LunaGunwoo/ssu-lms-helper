@@ -3,6 +3,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { TodoPanel } from '../src/ui/panel';
+import type { EditActions, EditableNote } from '../src/lms/planner-edit';
 import { LmsRequestError } from '../src/lms/client';
 import { emptySection, type DetailLoader, type PanelState, type TaskDetail, type TaskRow } from '../src/ui/model';
 
@@ -42,6 +43,31 @@ beforeEach(() => {
 afterEach(async () => { await act(async () => root.unmount()); document.body.innerHTML = ''; vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 const click = async (element: Element) => { await act(async () => { (element as HTMLElement).focus(); (element as HTMLElement).click(); }); };
 const trigger = (key: string) => [...container.querySelectorAll<HTMLButtonElement>('.task-trigger')].find(button => button.textContent?.includes(key))!;
+it('edits a personal note in place, retains its draft after closing and returns to updated details', async () => {
+  const original: EditableNote = { id: '1', userId: '42', title: note.title, details: 'Memo', courseId: null, due: { kind: 'known', at: '2026-11-15T14:59:31Z' }, workflowState: 'active', courseLocked: false };
+  let latest = { ...state, plannerAccount: 'fixture' };
+  const save = vi.fn<EditActions['save']>(async (_base, patch) => {
+    const changed = { ...original, title: patch.title! };
+    latest = { ...latest, planner: { status: 'confirmed', rows: [{ ...note, title: changed.title }] } };
+    render(); return { status: 'saved', note: changed };
+  });
+  const actions: EditActions = { read: vi.fn(async () => original), save, recheck: vi.fn() };
+  const render = () => root.render(<TodoPanel state={latest} refresh={() => {}} editActions={actions} />);
+  await act(async () => render()); await click(trigger(note.title));
+  await click(container.querySelector('[aria-label="개인 할 일 수정"]')!);
+  const input = container.querySelector('form input') as HTMLInputElement;
+  expect(input.value).toBe(note.title);
+  expect(container.querySelector('form')?.textContent).not.toContain('최신 내용 다시 불러오기');
+  expect((container.querySelector('.planner-submit') as HTMLButtonElement).disabled).toBe(true);
+  await act(async () => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, 'Edited'); input.dispatchEvent(new Event('input', { bubbles: true })); });
+  await click(container.querySelector('[aria-label="상세 닫기"]')!);
+  await click(trigger(note.title)); await click(container.querySelector('[aria-label="개인 할 일 수정"]')!);
+  expect((container.querySelector('form input') as HTMLInputElement).value).toBe('Edited');
+  await click(container.querySelector('.planner-submit')!);
+  expect(save).toHaveBeenCalledExactlyOnceWith(original, { title: 'Edited' });
+  expect(container.querySelector('form')).toBeNull(); expect(container.querySelector('[role="dialog"]')?.textContent).toContain('Edited');
+  expect(container.querySelector('[aria-label="개인 할 일 수정"]')).not.toBeNull();
+});
 it('opens the creation form, preserves its draft across dismissal, and submits Korea time once', async () => {
   const submit = vi.fn(async () => true), recheck = vi.fn();
   const latest = { ...state, plannerAccount: 'fixture', availableCourses: [{ id: '1', name: 'Fixture course' }], creation: { ready: true, saving: false, unresolved: [], reviewed: false, message: '' } };

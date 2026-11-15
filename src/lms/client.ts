@@ -74,6 +74,13 @@ export async function requestPlannerNote(input: { title: string; details: string
   return (await requestJsonPage('/api/v1/planner_notes', signal, { Accept: 'application/json', 'X-Requested-With': 'XMLHttpRequest', 'X-CSRF-Token': csrfToken(), 'Content-Type': 'application/json' }, { method: 'POST', body: JSON.stringify(body) })).data;
 }
 
+export async function patchPlannerNote(id: string, patch: { title?: string | undefined; details?: string | undefined; todoDate?: string | undefined; courseId?: string | null | undefined }, signal: AbortSignal): Promise<unknown> {
+  if (!lmsIdSchema.safeParse(id).success) throw new LmsRequestError('INVALID_RESPONSE');
+  const body = { ...(patch.title === undefined ? {} : { title: patch.title }), ...(patch.details === undefined ? {} : { details: patch.details }), ...(patch.todoDate === undefined ? {} : { todo_date: patch.todoDate }), ...(patch.courseId === undefined ? {} : { course_id: patch.courseId }) };
+  if (!Object.keys(body).length) throw new LmsRequestError('INVALID_RESPONSE');
+  return (await requestJsonPage(`/api/v1/planner_notes/${id}`, signal, { Accept: 'application/json', 'X-Requested-With': 'XMLHttpRequest', 'X-CSRF-Token': csrfToken(), 'Content-Type': 'application/json' }, { method: 'PUT', body: JSON.stringify(body) })).data;
+}
+
 export async function requestPlannerNoteOverride(overrideId: string | null, noteId: string, markedComplete: boolean, dismissed: boolean, signal: AbortSignal): Promise<unknown> {
   if ((overrideId !== null && !lmsIdSchema.safeParse(overrideId).success) || !lmsIdSchema.safeParse(noteId).success || typeof markedComplete !== 'boolean' || typeof dismissed !== 'boolean') throw new LmsRequestError('INVALID_RESPONSE');
   const path = `/api/v1/planner/overrides${overrideId === null ? '' : '/' + overrideId}`;
