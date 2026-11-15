@@ -1,35 +1,55 @@
-import { startPlannerDeletion, type DeleteActions } from '../src/lms/planner-delete';
-import { startPlannerEditing, type EditActions } from '../src/lms/planner-edit';
-import { startPlannerCreation } from '../src/lms/planner-create';
-import type { CreateActions } from '../src/ui/planner-form';
-import { logger } from '../src/logging';
-import { createPanel } from '../src/ui/panel';
-import { emptySection, assignmentSection, videoSection, plannerSection, type PanelState, type DetailLoader, type TaskRow } from '../src/ui/model';
-import { browser } from 'wxt/browser';
-import { defineContentScript } from 'wxt/utils/define-content-script';
-import { isDashboard, waitForDashboard } from '../src/dashboard';
-import { isCanvasUrl, PAGE_MATCHES } from '../src/messaging/ready';
-import { reportReady } from '../src/messaging/report-ready';
-import { getCurrentUser, reportCurrentUser, type CurrentUser } from '../src/lms/current-user';
-import { LmsRequestError } from '../src/lms/client';
-import { readTermSelection } from '../src/term-selection';
-import { reportTermScope, type TermScope } from '../src/lms/terms';
-import { reportCourses } from '../src/lms/courses';
-import { getAssignmentDetail, reportAssignments } from '../src/lms/assignments';
-import { reportPendingVideos } from '../src/lms/pending-videos';
-import { learningListLink, moduleItemLink, readVideoTools } from '../src/lms/source-links';
-import { createVideoResolver } from '../src/lms/video-links';
-import { startPlannerSession } from '../src/lms/planner-session';
-import { createTaskChecks, hasSavingChecks } from '../src/ui/task-checks';
-import { startPersonalSession } from '../src/personal/session';
-import { initializeDebugLogging } from '../src/debug-settings';
+import { startTrash } from "../src/lms/trash";
+import {
+  startPlannerDeletion,
+  type DeleteActions,
+} from "../src/lms/planner-delete";
+import { startPlannerEditing, type EditActions } from "../src/lms/planner-edit";
+import { startPlannerCreation } from "../src/lms/planner-create";
+import type { CreateActions } from "../src/ui/planner-form";
+import { logger } from "../src/logging";
+import { createPanel } from "../src/ui/panel";
+import {
+  emptySection,
+  assignmentSection,
+  videoSection,
+  plannerSection,
+  type PanelState,
+  type DetailLoader,
+  type TaskRow,
+} from "../src/ui/model";
+import { browser } from "wxt/browser";
+import { defineContentScript } from "wxt/utils/define-content-script";
+import { isDashboard, waitForDashboard } from "../src/dashboard";
+import { isCanvasUrl, PAGE_MATCHES } from "../src/messaging/ready";
+import { reportReady } from "../src/messaging/report-ready";
+import {
+  getCurrentUser,
+  reportCurrentUser,
+  type CurrentUser,
+} from "../src/lms/current-user";
+import { LmsRequestError } from "../src/lms/client";
+import { readTermSelection } from "../src/term-selection";
+import { reportTermScope, type TermScope } from "../src/lms/terms";
+import { reportCourses } from "../src/lms/courses";
+import { getAssignmentDetail, reportAssignments } from "../src/lms/assignments";
+import { reportPendingVideos } from "../src/lms/pending-videos";
+import {
+  learningListLink,
+  moduleItemLink,
+  readVideoTools,
+} from "../src/lms/source-links";
+import { createVideoResolver } from "../src/lms/video-links";
+import { startPlannerSession } from "../src/lms/planner-session";
+import { createTaskChecks, hasSavingChecks } from "../src/ui/task-checks";
+import { startPersonalSession } from "../src/personal/session";
+import { initializeDebugLogging } from "../src/debug-settings";
 
 export default defineContentScript({
   matches: PAGE_MATCHES,
   allFrames: true,
-  runAt: 'document_idle',
-  world: 'ISOLATED',
-  cssInjectionMode: 'ui',
+  runAt: "document_idle",
+  world: "ISOLATED",
+  cssInjectionMode: "ui",
   async main(ctx) {
     if (!isCanvasUrl(location.href) || ctx.isInvalid) return;
     await initializeDebugLogging(ctx.signal);
@@ -41,102 +61,284 @@ export default defineContentScript({
     let session: AbortController | undefined;
     let panel: Awaited<ReturnType<typeof createPanel>> | undefined;
     let personalController: AbortController | undefined;
-    let personalUser = '';
+    let personalUser = "";
     let personal: ReturnType<typeof startPersonalSession> | undefined;
     let planner: ReturnType<typeof startPlannerSession> | undefined;
     let editing: ReturnType<typeof startPlannerEditing> | undefined;
     let deleting: ReturnType<typeof startPlannerDeletion> | undefined;
+    let trash: ReturnType<typeof startTrash> | undefined;
     const deleteActions: DeleteActions = {
-      async remove(id) { if (!deleting || state.edits?.[id]?.saving || state.edits?.[id]?.uncertain) return false; return deleting.remove(id); },
-      async recheck(id) { return deleting ? deleting.recheck(id) : false; },
+      async remove(id) {
+        if (
+          !deleting ||
+          state.edits?.[id]?.saving ||
+          state.edits?.[id]?.uncertain
+        )
+          return false;
+        const result = await deleting.remove(id);
+        void trash?.refresh();
+        return result;
+      },
+      async recheck(id) {
+        const result = deleting ? await deleting.recheck(id) : false;
+        void trash?.refresh();
+        return result;
+      },
     };
     const editActions: EditActions = {
-      read(id, signal) { if (!editing) throw new Error('ACCOUNT_CHANGED'); return editing.read(id, signal); },
-      async save(base, patch) { if (state.deletions?.[base.id]?.saving || state.deletions?.[base.id]?.uncertain) return { status: 'failed' }; if (!editing) throw new Error('ACCOUNT_CHANGED'); return editing.save(base, patch, () => {
-        if (patch.courseId) { const scope = readTermSelection(document); if (scope.status !== 'SELECTED' || scope.ids.join(',') !== state.termIds?.join(',') || !state.availableCourses?.some(c => c.id === patch.courseId)) throw new Error('COURSE_CHANGED'); }
-      }); },
-      async recheck(id) { if (!editing) throw new Error('ACCOUNT_CHANGED'); return editing.recheck(id); },
+      read(id, signal) {
+        if (!editing) throw new Error("ACCOUNT_CHANGED");
+        return editing.read(id, signal);
+      },
+      async save(base, patch) {
+        if (
+          state.deletions?.[base.id]?.saving ||
+          state.deletions?.[base.id]?.uncertain
+        )
+          return { status: "failed" };
+        if (!editing) throw new Error("ACCOUNT_CHANGED");
+        return editing.save(base, patch, () => {
+          if (patch.courseId) {
+            const scope = readTermSelection(document);
+            if (
+              scope.status !== "SELECTED" ||
+              scope.ids.join(",") !== state.termIds?.join(",") ||
+              !state.availableCourses?.some((c) => c.id === patch.courseId)
+            )
+              throw new Error("COURSE_CHANGED");
+          }
+        });
+      },
+      async recheck(id) {
+        if (!editing) throw new Error("ACCOUNT_CHANGED");
+        return editing.recheck(id);
+      },
     };
     let creation: ReturnType<typeof startPlannerCreation> | undefined;
     const createActions: CreateActions = {
       async submit(input, retry) {
         if (!creation || !detailUser || session?.signal.aborted) return false;
-        const validate = () => { if (input.courseId) {
-          const selection = readTermSelection(document);
-          if (selection.status !== 'SELECTED' || selection.ids.join(',') !== state.termIds?.join(',') || !state.availableCourses?.some(c => c.id === input.courseId)) throw new Error('COURSE_CHANGED');
-        } };
+        const validate = () => {
+          if (input.courseId) {
+            const selection = readTermSelection(document);
+            if (
+              selection.status !== "SELECTED" ||
+              selection.ids.join(",") !== state.termIds?.join(",") ||
+              !state.availableCourses?.some((c) => c.id === input.courseId)
+            )
+              throw new Error("COURSE_CHANGED");
+          }
+        };
         validate();
         return creation.submit(input, retry, validate);
       },
-      async recheck() { await creation?.recheck(); },
+      async recheck() {
+        await creation?.recheck();
+      },
     };
     let detailUser: CurrentUser | undefined;
-    let state: PanelState = { busy: false, message: '', assignments: emptySection(), videos: emptySection() };
+    let state: PanelState = {
+      busy: false,
+      message: "",
+      assignments: emptySection(),
+      videos: emptySection(),
+    };
     const courseNames = new Map<string, string>();
     const courseModes = new Map<string, boolean | undefined>();
-    const clearPlanner = () => { deleting = undefined; delete state.deletions; editing = undefined; delete state.edits; creation = undefined; delete state.creation; delete state.plannerAccount; delete state.availableCourses; courseNames.clear(); courseModes.clear(); state = { ...state, planner: emptySection() }; };
-    const paint = () => panel?.update({ ...state, videoLinks: { courses: new Map(courseModes), ...readVideoTools(document) } });
-    const reset = (message: string, busy = false) => { state = { ...state, busy, message, assignments: emptySection(busy ? 'loading' : 'idle'), videos: emptySection(busy ? 'loading' : 'idle') }; paint(); };
-    const clearPersonal = () => { personalController?.abort(); personalUser = ''; personal = undefined; delete state.personal; delete state.termIds; };
-    const checks = createTaskChecks(() => state, async command => {
-      if (command.row.type === '개인') {
-        if (!planner) throw new Error('ACCOUNT_CHANGED');
-        return planner.set(command.row.key.slice('planner:'.length), command.checked);
-      }
-      if (!personal || !command.record) throw new Error('ACCOUNT_CHANGED');
-      return personal.setAndWait(command.record);
-    }, value => { state = { ...state, checks: value }; paint(); });
-    const failAll = () => { detailUser = undefined; stopCollection(); session?.abort(); clearPersonal(); clearPlanner(); checks.clear(); reset('사용자 정보를 확인하지 못했습니다. 새로고침으로 다시 확인해 주세요.'); };
+    const clearPlanner = () => {
+      trash = undefined;
+      delete state.trash;
+      deleting = undefined;
+      delete state.deletions;
+      editing = undefined;
+      delete state.edits;
+      creation = undefined;
+      delete state.creation;
+      delete state.plannerAccount;
+      delete state.availableCourses;
+      courseNames.clear();
+      courseModes.clear();
+      state = { ...state, planner: emptySection() };
+    };
+    const paint = () =>
+      panel?.update({
+        ...state,
+        videoLinks: {
+          courses: new Map(courseModes),
+          ...readVideoTools(document),
+        },
+      });
+    const reset = (message: string, busy = false) => {
+      state = {
+        ...state,
+        busy,
+        message,
+        assignments: emptySection(busy ? "loading" : "idle"),
+        videos: emptySection(busy ? "loading" : "idle"),
+      };
+      paint();
+    };
+    const clearPersonal = () => {
+      personalController?.abort();
+      personalUser = "";
+      personal = undefined;
+      delete state.personal;
+      delete state.termIds;
+    };
+    const checks = createTaskChecks(
+      () => state,
+      async (command) => {
+        if (command.row.type === "개인") {
+          if (!planner) throw new Error("ACCOUNT_CHANGED");
+          return planner.set(
+            command.row.key.slice("planner:".length),
+            command.checked,
+          );
+        }
+        if (!personal || !command.record) throw new Error("ACCOUNT_CHANGED");
+        return personal.setAndWait(command.record);
+      },
+      (value) => {
+        state = { ...state, checks: value };
+        paint();
+      },
+    );
+    const failAll = () => {
+      detailUser = undefined;
+      stopCollection();
+      session?.abort();
+      clearPersonal();
+      clearPlanner();
+      checks.clear();
+      reset(
+        "사용자 정보를 확인하지 못했습니다. 새로고침으로 다시 확인해 주세요.",
+      );
+    };
     const loadDetail: DetailLoader = async (row, signal) => {
-      if (ctx.isInvalid || !detailUser || !session || session.signal.aborted || row.type !== '과제') throw new LmsRequestError('ACCOUNT_CHANGED');
+      if (
+        ctx.isInvalid ||
+        !detailUser ||
+        !session ||
+        session.signal.aborted ||
+        row.type !== "과제"
+      )
+        throw new LmsRequestError("ACCOUNT_CHANGED");
       const requestSignal = AbortSignal.any([signal, session.signal]);
       const match = /^assignment:([1-9]\d*):([1-9]\d*)$/.exec(row.key);
-      if (!match || row.courseId && row.courseId !== match[1]) throw new LmsRequestError('INVALID_RESPONSE');
-      try { return await getAssignmentDetail(detailUser, match[1]!, match[2]!, requestSignal); }
-      catch (error) {
+      if (!match || (row.courseId && row.courseId !== match[1]))
+        throw new LmsRequestError("INVALID_RESPONSE");
+      try {
+        return await getAssignmentDetail(
+          detailUser,
+          match[1]!,
+          match[2]!,
+          requestSignal,
+        );
+      } catch (error) {
         if (!requestSignal.aborted) {
-          const code = error instanceof LmsRequestError ? error.code : 'REQUEST_FAILED';
-          logger.warn('TASK_DETAIL', code);
-          if (code === 'ACCOUNT_CHANGED' || code === 'AUTH_REQUIRED') failAll();
+          const code =
+            error instanceof LmsRequestError ? error.code : "REQUEST_FAILED";
+          logger.warn("TASK_DETAIL", code);
+          if (code === "ACCOUNT_CHANGED" || code === "AUTH_REQUIRED") failAll();
         }
         throw error;
       }
     };
     const openVideo = (row: TaskRow) => {
-      const resolver = videoResolver, collection = courseController;
-      if (row.type !== '동영상' || !row.courseId || ctx.isInvalid || !isDashboard(document) || !detailUser || !resolver || !collection || collection.signal.aborted || !session || session.signal.aborted || state.videoNavigation?.[row.key]?.status === 'loading') return;
+      const resolver = videoResolver,
+        collection = courseController;
+      if (
+        row.type !== "동영상" ||
+        !row.courseId ||
+        ctx.isInvalid ||
+        !isDashboard(document) ||
+        !detailUser ||
+        !resolver ||
+        !collection ||
+        collection.signal.aborted ||
+        !session ||
+        session.signal.aborted ||
+        state.videoNavigation?.[row.key]?.status === "loading"
+      )
+        return;
       const source = { key: row.key, courseId: row.courseId, type: row.type };
-      const signal = AbortSignal.any([collection.signal, session.signal, ctx.signal]);
-      const termIds = state.termIds?.join(',');
+      const signal = AbortSignal.any([
+        collection.signal,
+        session.signal,
+        ctx.signal,
+      ]);
+      const termIds = state.termIds?.join(",");
       const isCurrent = () => {
         const selection = readTermSelection(document);
-        return !signal.aborted && !ctx.isInvalid && isDashboard(document) && selection.status === 'SELECTED' && selection.ids.join(',') === termIds;
+        return (
+          !signal.aborted &&
+          !ctx.isInvalid &&
+          isDashboard(document) &&
+          selection.status === "SELECTED" &&
+          selection.ids.join(",") === termIds
+        );
       };
       if (!isCurrent()) return;
       const tools = readVideoTools(document);
-      const fallback = learningListLink(source.courseId, tools.moduleBuilderToolId);
-      state = { ...state, videoNavigation: { ...state.videoNavigation, [row.key]: { status: 'loading' } } }; paint();
+      const fallback = learningListLink(
+        source.courseId,
+        tools.moduleBuilderToolId,
+      );
+      state = {
+        ...state,
+        videoNavigation: {
+          ...state.videoNavigation,
+          [row.key]: { status: "loading" },
+        },
+      };
+      paint();
       void (async () => {
         let href: string | null = null;
         try {
-          if (courseModes.get(source.courseId) !== true) throw new LmsRequestError('INVALID_RESPONSE');
+          if (courseModes.get(source.courseId) !== true)
+            throw new LmsRequestError("INVALID_RESPONSE");
           const target = await resolver(source, tools.moduleBuilderToolId);
           if (!isCurrent()) return;
-          href = moduleItemLink(target.courseId, target.moduleItemId, target.toolId);
-          const reply = await browser.runtime.sendMessage({ type: 'OPEN_VIDEO', ...target });
+          href = moduleItemLink(
+            target.courseId,
+            target.moduleItemId,
+            target.toolId,
+          );
+          const reply = await browser.runtime.sendMessage({
+            type: "OPEN_VIDEO",
+            ...target,
+          });
           if (!isCurrent()) return;
-          if (reply?.ok !== true) throw new LmsRequestError('REQUEST_FAILED');
-          const next = { ...state.videoNavigation }; delete next[row.key];
-          state = { ...state, videoNavigation: next }; paint();
+          if (reply?.ok !== true) throw new LmsRequestError("REQUEST_FAILED");
+          const next = { ...state.videoNavigation };
+          delete next[row.key];
+          state = { ...state, videoNavigation: next };
+          paint();
         } catch (error) {
           if (!isCurrent()) return;
-          const code = error instanceof LmsRequestError ? error.code : 'REQUEST_FAILED';
-          logger.warn('VIDEO_LINK', code);
-          if (code === 'ACCOUNT_CHANGED' || code === 'AUTH_REQUIRED') { failAll(); return; }
-          state = { ...state, videoNavigation: { ...state.videoNavigation, [row.key]: {
-            status: 'failed', message: href ? '새 탭을 열지 못했습니다.' : '영상 링크를 확인하지 못했습니다.' + (fallback ? '' : ' 학습 목록 주소도 확인할 수 없습니다.'),
-            href: href ?? fallback, linkLabel: href ? '영상 열기' : '주차 학습 목록 열기',
-          } } }; paint();
+          const code =
+            error instanceof LmsRequestError ? error.code : "REQUEST_FAILED";
+          logger.warn("VIDEO_LINK", code);
+          if (code === "ACCOUNT_CHANGED" || code === "AUTH_REQUIRED") {
+            failAll();
+            return;
+          }
+          state = {
+            ...state,
+            videoNavigation: {
+              ...state.videoNavigation,
+              [row.key]: {
+                status: "failed",
+                message: href
+                  ? "새 탭을 열지 못했습니다."
+                  : "영상 링크를 확인하지 못했습니다." +
+                    (fallback ? "" : " 학습 목록 주소도 확인할 수 없습니다."),
+                href: href ?? fallback,
+                linkLabel: href ? "영상 열기" : "주차 학습 목록 열기",
+              },
+            },
+          };
+          paint();
         }
       })();
     };
@@ -152,27 +354,60 @@ export default defineContentScript({
       videoResolver = undefined;
       delete state.videoNavigation;
     };
-    ctx.signal.addEventListener('abort', () => { stopCollection(); session?.abort(); clearPersonal(); checks.clear(); panel?.remove(); }, { once: true });
-    const onTermScope = (scope: TermScope, user: CurrentUser, automatic = false) => {
+    ctx.signal.addEventListener(
+      "abort",
+      () => {
+        stopCollection();
+        session?.abort();
+        clearPersonal();
+        checks.clear();
+        panel?.remove();
+      },
+      { once: true },
+    );
+    const onTermScope = (
+      scope: TermScope,
+      user: CurrentUser,
+      automatic = false,
+    ) => {
       stopCollection();
       if (ctx.isInvalid) return;
-      if (scope.status !== 'CONFIRMED') {
-        state.termIds = []; state.availableCourses = [];
-        reset(scope.status === 'NONE' ? 'LMS에서 학기를 선택해 주세요.' : scope.status === 'PENDING' ? '학기 선택 정보를 기다리고 있습니다.' : '학기 정보를 확인하지 못했습니다. 새로고침으로 다시 시도해 주세요.');
+      if (scope.status !== "CONFIRMED") {
+        state.termIds = [];
+        state.availableCourses = [];
+        reset(
+          scope.status === "NONE"
+            ? "LMS에서 학기를 선택해 주세요."
+            : scope.status === "PENDING"
+              ? "학기 선택 정보를 기다리고 있습니다."
+              : "학기 정보를 확인하지 못했습니다. 새로고침으로 다시 시도해 주세요.",
+        );
         return;
       }
       state.availableCourses = [];
       state.termIds = scope.ids;
-      if (!automatic) reset('선택한 학기의 목록을 조회하고 있습니다.', true);
-      else { state = { ...state, busy: true, message: '', assignments: emptySection('loading') }; paint(); }
+      if (!automatic) reset("선택한 학기의 목록을 조회하고 있습니다.", true);
+      else {
+        state = {
+          ...state,
+          busy: true,
+          message: "",
+          assignments: emptySection("loading"),
+        };
+        paint();
+      }
 
       courseController = new AbortController();
       const signal = courseController.signal;
       videoResolver = createVideoResolver(user, signal);
       const isCurrentScope = () => {
-        if (signal.aborted || ctx.isInvalid || !isDashboard(document)) return false;
+        if (signal.aborted || ctx.isInvalid || !isDashboard(document))
+          return false;
         const selection = readTermSelection(document);
-        return selection.status === 'SELECTED' && selection.ids.join(',') === scope.ids.join(',');
+        return (
+          selection.status === "SELECTED" &&
+          selection.ids.join(",") === scope.ids.join(",")
+        );
       };
       const collect = async () => {
         if (automatic) {
@@ -180,118 +415,313 @@ export default defineContentScript({
           const current = await getCurrentUser(signal);
           if (!isCurrentScope()) return;
           if (current.id !== user.id || current.loginId !== user.loginId) {
-            logger.warn('ASSIGNMENTS', 'ACCOUNT_CHANGED');
+            logger.warn("ASSIGNMENTS", "ACCOUNT_CHANGED");
             failAll();
             return;
           }
         }
         const courses = await reportCourses(scope.ids, signal);
         if (signal.aborted) return;
-        if (!courses) { reset('과목을 조회하지 못했습니다. 새로고침으로 다시 시도해 주세요.'); return; }
+        if (!courses) {
+          reset("과목을 조회하지 못했습니다. 새로고침으로 다시 시도해 주세요.");
+          return;
+        }
         if (isCurrentScope()) {
-          state.availableCourses = courses.map(course => ({ id: course.id, name: course.name }));
-          courses.forEach(course => { courseNames.set(course.id, course.name); courseModes.set(course.id, course.usePureCanvas); });
-          if (state.planner) state = { ...state, planner: { ...state.planner, rows: state.planner.rows.map(row => {
-            const name = row.courseId && courseNames.get(row.courseId);
-            return name ? { ...row, courseName: name } : row;
-          }) } };
+          state.availableCourses = courses.map((course) => ({
+            id: course.id,
+            name: course.name,
+          }));
+          courses.forEach((course) => {
+            courseNames.set(course.id, course.name);
+            courseModes.set(course.id, course.usePureCanvas);
+          });
+          if (state.planner)
+            state = {
+              ...state,
+              planner: {
+                ...state.planner,
+                rows: state.planner.rows.map((row) => {
+                  const name = row.courseId && courseNames.get(row.courseId);
+                  return name ? { ...row, courseName: name } : row;
+                }),
+              },
+            };
           paint();
         }
         if (!automatic) {
-          const canContinue = await reportPendingVideos(scope.ids, courses, user, signal, result => {
-            if (!isCurrentScope()) return;
-            if (result.fatal) { failAll(); return; }
-            const section = videoSection(result);
-            section.rows.forEach(row => { row.termId = courses.find(c => c.id === row.courseId)?.termId!; });
-            state = { ...state, videos: section }; paint();
-          });
+          const canContinue = await reportPendingVideos(
+            scope.ids,
+            courses,
+            user,
+            signal,
+            (result) => {
+              if (!isCurrentScope()) return;
+              if (result.fatal) {
+                failAll();
+                return;
+              }
+              const section = videoSection(result);
+              section.rows.forEach((row) => {
+                row.termId = courses.find(
+                  (c) => c.id === row.courseId,
+                )?.termId!;
+              });
+              state = { ...state, videos: section };
+              paint();
+            },
+          );
           if (!canContinue || signal.aborted) return;
         }
-        const nextUnlockAt = await reportAssignments(courses, user, signal, result => {
-          if (!isCurrentScope()) return;
-          if (result.fatal) { failAll(); return; }
-          const section = assignmentSection(result);
-          section.rows.forEach(row => { row.termId = courses.find(c => c.id === row.courseId)?.termId!; });
-          state = { ...state, assignments: section }; paint();
-        });
+        const nextUnlockAt = await reportAssignments(
+          courses,
+          user,
+          signal,
+          (result) => {
+            if (!isCurrentScope()) return;
+            if (result.fatal) {
+              failAll();
+              return;
+            }
+            const section = assignmentSection(result);
+            section.rows.forEach((row) => {
+              row.termId = courses.find((c) => c.id === row.courseId)?.termId!;
+            });
+            state = { ...state, assignments: section };
+            paint();
+          },
+        );
         if (!isCurrentScope()) return;
-        state = { ...state, busy: false, message: '' }; paint();
+        state = { ...state, busy: false, message: "" };
+        paint();
         if (nextUnlockAt === null) return;
         const schedule = () => {
           if (!isCurrentScope()) return;
-          unlockTimer = setTimeout(() => {
-            unlockTimer = undefined;
-            if (!isCurrentScope()) return;
-            if (Date.now() < nextUnlockAt) schedule();
-            else onTermScope(scope, user, true);
-          }, Math.min(Math.max(nextUnlockAt - Date.now(), 0), 2_147_483_647));
+          unlockTimer = setTimeout(
+            () => {
+              unlockTimer = undefined;
+              if (!isCurrentScope()) return;
+              if (Date.now() < nextUnlockAt) schedule();
+              else onTermScope(scope, user, true);
+            },
+            Math.min(Math.max(nextUnlockAt - Date.now(), 0), 2_147_483_647),
+          );
         };
         schedule();
       };
-      void collect().catch(error => {
-        if (!signal.aborted) logger.warn('ASSIGNMENTS',
-          error instanceof LmsRequestError ? error.code : 'REQUEST_FAILED');
+      void collect().catch((error) => {
+        if (!signal.aborted)
+          logger.warn(
+            "ASSIGNMENTS",
+            error instanceof LmsRequestError ? error.code : "REQUEST_FAILED",
+          );
         if (isCurrentScope()) failAll();
       });
     };
     const startSession = () => {
-      if (ctx.isInvalid || !isDashboard(document) || (hasSavingChecks(state) || state.creation?.saving)) return;
-      stopCollection(); session?.abort(); session = new AbortController();
+      if (
+        ctx.isInvalid ||
+        !isDashboard(document) ||
+        hasSavingChecks(state) ||
+        state.creation?.saving
+      )
+        return;
+      stopCollection();
+      session?.abort();
+      session = new AbortController();
       detailUser = undefined;
       const signal = session.signal;
-      checks.clear(); planner = undefined; clearPlanner(); state = { ...state, planner: emptySection('loading') };
-      reset('학습 정보를 조회하고 있습니다.', true);
-      void reportCurrentUser(signal).then(user => {
-        if (signal.aborted) return;
-        if (!user) { failAll(); return; }
-        detailUser = user;
-        planner = startPlannerSession(user, signal, result => {
-          if (signal.aborted || ctx.isInvalid || !isDashboard(document)) return;
-          if (result.fatal) { failAll(); return; }
-          state = { ...state, planner: plannerSection(result, courseNames) }; paint();
-          if (result.status !== 'failed') checks.clearErrors(result.items.filter(note => note.markedComplete !== null).map(note => `planner:${note.id}`));
+      checks.clear();
+      planner = undefined;
+      clearPlanner();
+      state = { ...state, planner: emptySection("loading") };
+      reset("학습 정보를 조회하고 있습니다.", true);
+      void reportCurrentUser(signal)
+        .then((user) => {
+          if (signal.aborted) return;
+          if (!user) {
+            failAll();
+            return;
+          }
+          detailUser = user;
+          planner = startPlannerSession(user, signal, (result) => {
+            if (signal.aborted || ctx.isInvalid || !isDashboard(document))
+              return;
+            if (result.fatal) {
+              failAll();
+              return;
+            }
+            state = { ...state, planner: plannerSection(result, courseNames) };
+            paint();
+            if (result.status !== "failed")
+              checks.clearErrors(
+                result.items
+                  .filter((note) => note.markedComplete !== null)
+                  .map((note) => `planner:${note.id}`),
+              );
+          });
+          state.plannerAccount = user.id + ":" + user.loginId;
+          const ownerPlanner = planner;
+          trash = startTrash(
+            user,
+            signal,
+            (value) => {
+              if (!signal.aborted) {
+                state = { ...state, trash: value };
+                paint();
+              }
+            },
+            failAll,
+          );
+          deleting = startPlannerDeletion(
+            user,
+            signal,
+            (deletions) => {
+              if (!signal.aborted) {
+                state = { ...state, deletions };
+                paint();
+              }
+            },
+            ownerPlanner,
+            failAll,
+          );
+          editing = startPlannerEditing(
+            user,
+            signal,
+            (edits) => {
+              if (!signal.aborted) {
+                state = { ...state, edits };
+                paint();
+              }
+            },
+            ownerPlanner,
+            failAll,
+          );
+          creation = startPlannerCreation(
+            user,
+            signal,
+            (value) => {
+              if (!signal.aborted) {
+                state = { ...state, creation: value };
+                paint();
+              }
+            },
+            (note) => ownerPlanner.accept(note),
+            (value) => ownerPlanner.setCreating(value),
+            failAll,
+          );
+          if (personalUser !== user.id + ":" + user.loginId) {
+            clearPersonal();
+            personalUser = user.id + ":" + user.loginId;
+            personalController = new AbortController();
+            const personalSignal = personalController.signal;
+            personal = startPersonalSession(user, personalSignal, (view) => {
+              if (!personalSignal.aborted) {
+                state = { ...state, personal: view };
+                if (view.status === "auth") {
+                  failAll();
+                  return;
+                }
+                checks.clearErrors(
+                  view.records
+                    .filter(
+                      (record) =>
+                        !view.itemStates?.some(
+                          (item) => item.key === record.snapshot.key,
+                        ),
+                    )
+                    .map((record) => record.snapshot.key),
+                );
+                paint();
+              }
+            });
+          } else void personal?.sync();
+          return reportTermScope(user, document, signal, (scope) => {
+            if (!signal.aborted) onTermScope(scope, user);
+          });
+        })
+        .catch(() => {
+          if (!signal.aborted) failAll();
         });
-        state.plannerAccount = user.id + ':' + user.loginId;
-        const ownerPlanner = planner;
-        deleting = startPlannerDeletion(user, signal, deletions => { if (!signal.aborted) { state = { ...state, deletions }; paint(); } }, ownerPlanner, failAll);
-        editing = startPlannerEditing(user, signal, edits => { if (!signal.aborted) { state = { ...state, edits }; paint(); } }, ownerPlanner, failAll);
-        creation = startPlannerCreation(user, signal, value => { if (!signal.aborted) { state = { ...state, creation: value }; paint(); } }, note => ownerPlanner.accept(note), value => ownerPlanner.setCreating(value), failAll);
-        if (personalUser !== user.id + ':' + user.loginId) {
-          clearPersonal(); personalUser = user.id + ':' + user.loginId; personalController = new AbortController();
-          const personalSignal = personalController.signal;
-          personal = startPersonalSession(user, personalSignal, view => { if (!personalSignal.aborted) { state = { ...state, personal: view }; if (view.status === 'auth') { failAll(); return; } checks.clearErrors(view.records.filter(record => !view.itemStates?.some(item => item.key === record.snapshot.key)).map(record => record.snapshot.key)); paint(); } });
-        } else void personal?.sync();
-        return reportTermScope(user, document, signal, scope => { if (!signal.aborted) onTermScope(scope, user); });
-      }).catch(() => { if (!signal.aborted) failAll(); });
     };
     const detect = () => {
       if (initialized || ctx.isInvalid) return;
       stopDetection();
-      stopDetection = waitForDashboard(document, () => {
-        initialized = true;
-        void reportReady();
-        const generation = ++mountGeneration;
-        void (async () => {
-          panel = await (panelPromise ??= createPanel(ctx, () => { if (!state.busy && !hasSavingChecks(state) && !state.creation?.saving) startSession(); }, (row, checked) => { if (!ctx.isInvalid && session && !session.signal.aborted) void checks.toggle(row, checked); }, loadDetail, openVideo, createActions, editActions, deleteActions));
-          if (generation !== mountGeneration || ctx.isInvalid || !isDashboard(document)) return;
-          panel.mount(); startSession();
-        })().catch(() => { initialized = false; logger.warn('UI', 'UNAVAILABLE'); });
-      }, ctx.signal);
+      stopDetection = waitForDashboard(
+        document,
+        () => {
+          initialized = true;
+          void reportReady();
+          const generation = ++mountGeneration;
+          void (async () => {
+            panel = await (panelPromise ??= createPanel(
+              ctx,
+              () => {
+                if (
+                  !state.busy &&
+                  !hasSavingChecks(state) &&
+                  !state.creation?.saving
+                )
+                  startSession();
+              },
+              (row, checked) => {
+                if (!ctx.isInvalid && session && !session.signal.aborted)
+                  void checks.toggle(row, checked);
+              },
+              loadDetail,
+              openVideo,
+              createActions,
+              editActions,
+              deleteActions,
+            ));
+            if (
+              generation !== mountGeneration ||
+              ctx.isInvalid ||
+              !isDashboard(document)
+            )
+              return;
+            panel.mount();
+            startSession();
+          })().catch(() => {
+            initialized = false;
+            logger.warn("UI", "UNAVAILABLE");
+          });
+        },
+        ctx.signal,
+      );
     };
-    let main: Element | null = document.querySelector('.xn-main-section');
+    let main: Element | null = document.querySelector(".xn-main-section");
     const observer = new MutationObserver(() => {
-      const current = document.querySelector('.xn-main-section');
+      const current = document.querySelector(".xn-main-section");
       if (initialized && !isDashboard(document)) {
-        initialized = false; stopCollection(); session?.abort(); clearPersonal(); clearPlanner(); checks.clear(); panel?.remove();
-      } else if (initialized && (current !== main || !panel?.connected()) && panel) {
-        panel.remove(); panel.mount(); paint();
+        initialized = false;
+        stopCollection();
+        session?.abort();
+        clearPersonal();
+        clearPlanner();
+        checks.clear();
+        panel?.remove();
+      } else if (
+        initialized &&
+        (current !== main || !panel?.connected()) &&
+        panel
+      ) {
+        panel.remove();
+        panel.mount();
+        paint();
       }
       main = current;
       if (!initialized && isDashboard(document)) detect();
     });
     observer.observe(document, { childList: true, subtree: true });
-    ctx.signal.addEventListener('abort', () => { observer.disconnect(); stopDetection(); }, { once: true });
-    ctx.addEventListener(window, 'wxt:locationchange', detect);
+    ctx.signal.addEventListener(
+      "abort",
+      () => {
+        observer.disconnect();
+        stopDetection();
+      },
+      { once: true },
+    );
+    ctx.addEventListener(window, "wxt:locationchange", detect);
     detect();
   },
 });

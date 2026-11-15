@@ -598,3 +598,56 @@ it("follows the content area width and left padding boundary while open, then re
   await click(dialog.querySelector('[aria-label="상세 닫기"]')!);
   expect(disconnect).toHaveBeenCalledTimes(stoppedBeforeClose + 1);
 });
+
+it("shows trash without completion or edit actions", async () => {
+  const remove = vi.fn(),
+    change = vi.fn();
+  const expiresAt = new Date(Date.now() + 3 * 86400000).toISOString();
+  const latest: PanelState = {
+    ...state,
+    trash: {
+      status: "confirmed",
+      pending: 0,
+      items: [
+        {
+          id: "9",
+          entityId: "planner:9",
+          userId: "42",
+          title: "Archived fixture",
+          details: "Archived memo",
+          courseId: null,
+          markedComplete: true,
+          due: { kind: "none" },
+          deletedAt: new Date().toISOString(),
+          expiresAt,
+        },
+      ],
+    },
+  };
+  await act(async () =>
+    root.render(
+      <TodoPanel
+        state={latest}
+        refresh={() => {}}
+        change={change}
+        deleteActions={{ remove, recheck: vi.fn() }}
+      />,
+    ),
+  );
+  const tabs = container.querySelectorAll('[role="tab"]');
+  await click(tabs[2]!);
+  expect(container.querySelector('[role="tabpanel"] input')).toBeNull();
+  expect(container.querySelector("th:last-child")?.textContent).toBe(
+    "삭제까지 남은 기간",
+  );
+  expect(container.querySelector('[role="tabpanel"]')?.textContent).toContain(
+    "3일 남음",
+  );
+  await click(trigger("Archived fixture"));
+  expect(container.querySelector('[role="dialog"]')?.textContent).toContain(
+    "Archived memo",
+  );
+  expect(container.querySelector('[aria-label="개인 할 일 수정"]')).toBeNull();
+  expect(container.querySelector('[aria-label="개인 할 일 삭제"]')).toBeNull();
+  expect(remove).not.toHaveBeenCalled();
+});

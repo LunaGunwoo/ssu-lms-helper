@@ -1,32 +1,61 @@
-import { z } from 'zod';
-import { isCanvasUrl } from '../messaging/ready';
+import { z } from "zod";
+import { isCanvasUrl } from "../messaging/ready";
 
-export const lmsIdSchema = z.union([z.int().positive(), z.string().regex(/^[1-9]\d*$/)]).transform(String);
-type LmsErrorCode = 'AUTH_REQUIRED' | 'INVALID_RESPONSE' | 'REQUEST_FAILED' | 'REQUEST_TIMEOUT' | 'ACCOUNT_CHANGED' | 'STORAGE_CONFLICT';
+export const lmsIdSchema = z
+  .union([z.int().positive(), z.string().regex(/^[1-9]\d*$/)])
+  .transform(String);
+type LmsErrorCode =
+  | "AUTH_REQUIRED"
+  | "INVALID_RESPONSE"
+  | "REQUEST_FAILED"
+  | "REQUEST_TIMEOUT"
+  | "ACCOUNT_CHANGED"
+  | "STORAGE_CONFLICT";
 
 export class LmsRequestError extends Error {
-  constructor(readonly code: LmsErrorCode, readonly status?: number) {
+  constructor(
+    readonly code: LmsErrorCode,
+    readonly status?: number,
+  ) {
     super(code);
   }
 }
 
 function readToken(): string {
-  const cookie = document.cookie.split(';').map(part => part.trim()).find(part => part.startsWith('xn_api_token='));
+  const cookie = document.cookie
+    .split(";")
+    .map((part) => part.trim())
+    .find((part) => part.startsWith("xn_api_token="));
   try {
-    const token = decodeURIComponent(cookie?.slice('xn_api_token='.length) ?? '');
+    const token = decodeURIComponent(
+      cookie?.slice("xn_api_token=".length) ?? "",
+    );
     if (token.trim()) return token;
-  } catch { /* Malformed cookie values require authentication again. */ }
-  throw new LmsRequestError('AUTH_REQUIRED');
+  } catch {
+    /* Malformed cookie values require authentication again. */
+  }
+  throw new LmsRequestError("AUTH_REQUIRED");
 }
 
-export async function getLearningXJson(path: string, signal: AbortSignal): Promise<unknown> {
+export async function getLearningXJson(
+  path: string,
+  signal: AbortSignal,
+): Promise<unknown> {
   for (let attempt = 0; ; attempt++) {
     signal.throwIfAborted();
     const token = readToken();
     try {
-      return await getJson(path, signal, { Accept: 'application/json', Authorization: `Bearer ${token}` });
+      return await getJson(path, signal, {
+        Accept: "application/json",
+        Authorization: `Bearer ${token}`,
+      });
     } catch (error) {
-      if (attempt === 0 && error instanceof LmsRequestError && error.status === 401) continue;
+      if (
+        attempt === 0 &&
+        error instanceof LmsRequestError &&
+        error.status === 401
+      )
+        continue;
       throw error;
     }
   }
@@ -43,85 +72,270 @@ export async function getJson(
 export async function getJsonPage(
   path: string,
   signal: AbortSignal,
-  headers: Record<string, string> = { Accept: 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
+  headers: Record<string, string> = {
+    Accept: "application/json",
+    "X-Requested-With": "XMLHttpRequest",
+  },
 ): Promise<{ data: unknown; url: string; link: string | null }> {
   return requestJsonPage(path, signal, headers);
 }
 
 // Write entry points are restricted to personal records and planner-note overrides.
-export async function requestProbeJson(id: string, method: 'GET' | 'PUT' | 'DELETE', signal: AbortSignal, data?: unknown): Promise<unknown> {
-  if (!z.uuid().safeParse(id).success || !['GET', 'PUT', 'DELETE'].includes(method)) throw new LmsRequestError('INVALID_RESPONSE');
+export async function requestProbeJson(
+  id: string,
+  method: "GET" | "PUT" | "DELETE",
+  signal: AbortSignal,
+  data?: unknown,
+): Promise<unknown> {
+  if (
+    !z.uuid().safeParse(id).success ||
+    !["GET", "PUT", "DELETE"].includes(method)
+  )
+    throw new LmsRequestError("INVALID_RESPONSE");
   const path = `/api/v1/users/self/custom_data/ssu_lms_todo/v1/probes/${id}?ns=app.ssu-lms-todo`;
   return requestCustomJson(path, method, signal, data);
 }
 
-export async function requestSourceJson(key: string | null, method: 'GET' | 'PUT', signal: AbortSignal, data?: unknown): Promise<unknown> {
-  if ((key !== null && !/^[A-Za-z0-9_-]{1,2000}$/.test(key)) || (method === 'PUT' && key === null)) throw new LmsRequestError('INVALID_RESPONSE');
-  return requestCustomJson(`/api/v1/users/self/custom_data/ssu_lms_todo/v1/source${key === null ? '' : '/' + key + '/state'}?ns=app.ssu-lms-todo`, method, signal, data);
+export async function requestSourceJson(
+  key: string | null,
+  method: "GET" | "PUT",
+  signal: AbortSignal,
+  data?: unknown,
+): Promise<unknown> {
+  if (
+    (key !== null && !/^[A-Za-z0-9_-]{1,2000}$/.test(key)) ||
+    (method === "PUT" && key === null)
+  )
+    throw new LmsRequestError("INVALID_RESPONSE");
+  return requestCustomJson(
+    `/api/v1/users/self/custom_data/ssu_lms_todo/v1/source${key === null ? "" : "/" + key + "/state"}?ns=app.ssu-lms-todo`,
+    method,
+    signal,
+    data,
+  );
 }
 
-export async function requestPlannerDeletion(id: string, signal: AbortSignal): Promise<unknown> {
-  if (!lmsIdSchema.safeParse(id).success) throw new LmsRequestError('INVALID_RESPONSE');
-  return (await requestJsonPage(`/api/v1/planner_notes/${id}`, signal, { Accept: 'application/json', 'X-Requested-With': 'XMLHttpRequest', 'X-CSRF-Token': csrfToken() }, { method: 'DELETE' })).data;
+export async function requestPlannerDeletion(
+  id: string,
+  signal: AbortSignal,
+): Promise<unknown> {
+  if (!lmsIdSchema.safeParse(id).success)
+    throw new LmsRequestError("INVALID_RESPONSE");
+  return (
+    await requestJsonPage(
+      `/api/v1/planner_notes/${id}`,
+      signal,
+      {
+        Accept: "application/json",
+        "X-Requested-With": "XMLHttpRequest",
+        "X-CSRF-Token": csrfToken(),
+      },
+      { method: "DELETE" },
+    )
+  ).data;
 }
 
-export async function requestPlannerArchive(key: string, area: 'archives' | 'lifecycle', method: 'GET' | 'PUT', signal: AbortSignal, data?: unknown): Promise<unknown> {
-  if (!/^[A-Za-z0-9_-]{1,2000}$/.test(key) || !['archives', 'lifecycle'].includes(area) || !['GET', 'PUT'].includes(method)) throw new LmsRequestError('INVALID_RESPONSE');
-  return requestCustomJson(`/api/v1/users/self/custom_data/ssu_lms_todo/v1/${area === 'archives' ? 'archives/' + key : 'manual/' + key + '/lifecycle'}?ns=app.ssu-lms-todo`, method, signal, data);
+export async function requestPlannerArchive(
+  key: string,
+  area: "archives" | "lifecycle",
+  method: "GET" | "PUT",
+  signal: AbortSignal,
+  data?: unknown,
+): Promise<unknown> {
+  if (
+    !/^[A-Za-z0-9_-]{1,2000}$/.test(key) ||
+    !["archives", "lifecycle"].includes(area) ||
+    !["GET", "PUT"].includes(method)
+  )
+    throw new LmsRequestError("INVALID_RESPONSE");
+  return requestCustomJson(
+    `/api/v1/users/self/custom_data/ssu_lms_todo/v1/${area === "archives" ? "archives/" + key : "manual/" + key + "/lifecycle"}?ns=app.ssu-lms-todo`,
+    method,
+    signal,
+    data,
+  );
+}
+
+export async function requestTrashCollection(
+  area: "archives" | "manual",
+  signal: AbortSignal,
+): Promise<unknown> {
+  if (!["archives", "manual"].includes(area))
+    throw new LmsRequestError("INVALID_RESPONSE");
+  return requestCustomJson(
+    `/api/v1/users/self/custom_data/ssu_lms_todo/v1/${area}?ns=app.ssu-lms-todo`,
+    "GET",
+    signal,
+  );
+}
+export async function deleteExpiredArchive(
+  key: string,
+  signal: AbortSignal,
+): Promise<unknown> {
+  if (!/^[A-Za-z0-9_-]{1,2000}$/.test(key))
+    throw new LmsRequestError("INVALID_RESPONSE");
+  return requestCustomJson(
+    `/api/v1/users/self/custom_data/ssu_lms_todo/v1/archives/${key}?ns=app.ssu-lms-todo`,
+    "DELETE",
+    signal,
+  );
 }
 
 function csrfToken(): string {
   try {
-    const cookie = document.cookie.split(';').map(part => part.trim()).find(part => part.startsWith('_csrf_token='));
-    const token = decodeURIComponent(cookie?.slice('_csrf_token='.length) ?? '');
+    const cookie = document.cookie
+      .split(";")
+      .map((part) => part.trim())
+      .find((part) => part.startsWith("_csrf_token="));
+    const token = decodeURIComponent(
+      cookie?.slice("_csrf_token=".length) ?? "",
+    );
     if (token.trim()) return token;
-  } catch { /* A malformed token requires authentication again. */ }
-  throw new LmsRequestError('AUTH_REQUIRED');
-}
-
-export async function requestPlannerNote(input: { title: string; details: string; todoDate: string; courseId: string | null }, signal: AbortSignal): Promise<unknown> {
-  const body = { title: input.title, details: input.details, todo_date: input.todoDate, ...(input.courseId ? { course_id: input.courseId } : {}) };
-  return (await requestJsonPage('/api/v1/planner_notes', signal, { Accept: 'application/json', 'X-Requested-With': 'XMLHttpRequest', 'X-CSRF-Token': csrfToken(), 'Content-Type': 'application/json' }, { method: 'POST', body: JSON.stringify(body) })).data;
-}
-
-export async function patchPlannerNote(id: string, patch: { title?: string | undefined; details?: string | undefined; todoDate?: string | undefined; courseId?: string | null | undefined }, signal: AbortSignal): Promise<unknown> {
-  if (!lmsIdSchema.safeParse(id).success) throw new LmsRequestError('INVALID_RESPONSE');
-  const body = { ...(patch.title === undefined ? {} : { title: patch.title }), ...(patch.details === undefined ? {} : { details: patch.details }), ...(patch.todoDate === undefined ? {} : { todo_date: patch.todoDate }), ...(patch.courseId === undefined ? {} : { course_id: patch.courseId }) };
-  if (!Object.keys(body).length) throw new LmsRequestError('INVALID_RESPONSE');
-  return (await requestJsonPage(`/api/v1/planner_notes/${id}`, signal, { Accept: 'application/json', 'X-Requested-With': 'XMLHttpRequest', 'X-CSRF-Token': csrfToken(), 'Content-Type': 'application/json' }, { method: 'PUT', body: JSON.stringify(body) })).data;
-}
-
-export async function requestPlannerNoteOverride(overrideId: string | null, noteId: string, markedComplete: boolean, dismissed: boolean, signal: AbortSignal): Promise<unknown> {
-  if ((overrideId !== null && !lmsIdSchema.safeParse(overrideId).success) || !lmsIdSchema.safeParse(noteId).success || typeof markedComplete !== 'boolean' || typeof dismissed !== 'boolean') throw new LmsRequestError('INVALID_RESPONSE');
-  const path = `/api/v1/planner/overrides${overrideId === null ? '' : '/' + overrideId}`;
-  const body = { marked_complete: markedComplete, dismissed, ...(overrideId === null ? { plannable_type: 'planner_note', plannable_id: noteId } : {}) };
-  return (await requestJsonPage(path, signal, { Accept: 'application/json', 'X-Requested-With': 'XMLHttpRequest', 'X-CSRF-Token': csrfToken(), 'Content-Type': 'application/json' }, {
-    method: overrideId === null ? 'POST' : 'PUT', body: JSON.stringify(body),
-  })).data;
-}
-
-async function requestCustomJson(path: string, method: 'GET' | 'PUT' | 'DELETE', signal: AbortSignal, data?: unknown): Promise<unknown> {
-  const headers: Record<string, string> = { Accept: 'application/json', 'X-Requested-With': 'XMLHttpRequest' };
-  if (method !== 'GET') {
-    headers['X-CSRF-Token'] = csrfToken();
+  } catch {
+    /* A malformed token requires authentication again. */
   }
-  if (method === 'PUT') headers['Content-Type'] = 'application/json';
+  throw new LmsRequestError("AUTH_REQUIRED");
+}
+
+export async function requestPlannerNote(
+  input: {
+    title: string;
+    details: string;
+    todoDate: string;
+    courseId: string | null;
+  },
+  signal: AbortSignal,
+): Promise<unknown> {
+  const body = {
+    title: input.title,
+    details: input.details,
+    todo_date: input.todoDate,
+    ...(input.courseId ? { course_id: input.courseId } : {}),
+  };
+  return (
+    await requestJsonPage(
+      "/api/v1/planner_notes",
+      signal,
+      {
+        Accept: "application/json",
+        "X-Requested-With": "XMLHttpRequest",
+        "X-CSRF-Token": csrfToken(),
+        "Content-Type": "application/json",
+      },
+      { method: "POST", body: JSON.stringify(body) },
+    )
+  ).data;
+}
+
+export async function patchPlannerNote(
+  id: string,
+  patch: {
+    title?: string | undefined;
+    details?: string | undefined;
+    todoDate?: string | undefined;
+    courseId?: string | null | undefined;
+  },
+  signal: AbortSignal,
+): Promise<unknown> {
+  if (!lmsIdSchema.safeParse(id).success)
+    throw new LmsRequestError("INVALID_RESPONSE");
+  const body = {
+    ...(patch.title === undefined ? {} : { title: patch.title }),
+    ...(patch.details === undefined ? {} : { details: patch.details }),
+    ...(patch.todoDate === undefined ? {} : { todo_date: patch.todoDate }),
+    ...(patch.courseId === undefined ? {} : { course_id: patch.courseId }),
+  };
+  if (!Object.keys(body).length) throw new LmsRequestError("INVALID_RESPONSE");
+  return (
+    await requestJsonPage(
+      `/api/v1/planner_notes/${id}`,
+      signal,
+      {
+        Accept: "application/json",
+        "X-Requested-With": "XMLHttpRequest",
+        "X-CSRF-Token": csrfToken(),
+        "Content-Type": "application/json",
+      },
+      { method: "PUT", body: JSON.stringify(body) },
+    )
+  ).data;
+}
+
+export async function requestPlannerNoteOverride(
+  overrideId: string | null,
+  noteId: string,
+  markedComplete: boolean,
+  dismissed: boolean,
+  signal: AbortSignal,
+): Promise<unknown> {
+  if (
+    (overrideId !== null && !lmsIdSchema.safeParse(overrideId).success) ||
+    !lmsIdSchema.safeParse(noteId).success ||
+    typeof markedComplete !== "boolean" ||
+    typeof dismissed !== "boolean"
+  )
+    throw new LmsRequestError("INVALID_RESPONSE");
+  const path = `/api/v1/planner/overrides${overrideId === null ? "" : "/" + overrideId}`;
+  const body = {
+    marked_complete: markedComplete,
+    dismissed,
+    ...(overrideId === null
+      ? { plannable_type: "planner_note", plannable_id: noteId }
+      : {}),
+  };
+  return (
+    await requestJsonPage(
+      path,
+      signal,
+      {
+        Accept: "application/json",
+        "X-Requested-With": "XMLHttpRequest",
+        "X-CSRF-Token": csrfToken(),
+        "Content-Type": "application/json",
+      },
+      {
+        method: overrideId === null ? "POST" : "PUT",
+        body: JSON.stringify(body),
+      },
+    )
+  ).data;
+}
+
+async function requestCustomJson(
+  path: string,
+  method: "GET" | "PUT" | "DELETE",
+  signal: AbortSignal,
+  data?: unknown,
+): Promise<unknown> {
+  const headers: Record<string, string> = {
+    Accept: "application/json",
+    "X-Requested-With": "XMLHttpRequest",
+  };
+  if (method !== "GET") {
+    headers["X-CSRF-Token"] = csrfToken();
+  }
+  if (method === "PUT") headers["Content-Type"] = "application/json";
   const result = await requestJsonPage(path, signal, headers, {
-    method, ...(method === 'PUT' ? { body: JSON.stringify({ ns: 'app.ssu-lms-todo', data }) } : {}),
+    method,
+    ...(method === "PUT"
+      ? { body: JSON.stringify({ ns: "app.ssu-lms-todo", data }) }
+      : {}),
   });
   return result.data;
 }
 
 async function requestJsonPage(
-  path: string, signal: AbortSignal, headers: Record<string, string>,
-  probe?: { method: 'GET' | 'POST' | 'PUT' | 'DELETE'; body?: string },
+  path: string,
+  signal: AbortSignal,
+  headers: Record<string, string>,
+  probe?: { method: "GET" | "POST" | "PUT" | "DELETE"; body?: string },
 ): Promise<{ data: unknown; url: string; link: string | null }> {
   signal.throwIfAborted();
-  const url = new URL(path, 'https://canvas.ssu.ac.kr');
-  if (!isCanvasUrl(url.href)) throw new LmsRequestError('INVALID_RESPONSE');
+  const url = new URL(path, "https://canvas.ssu.ac.kr");
+  if (!isCanvasUrl(url.href)) throw new LmsRequestError("INVALID_RESPONSE");
   const controller = new AbortController();
   const abort = () => controller.abort();
-  signal.addEventListener('abort', abort, { once: true });
+  signal.addEventListener("abort", abort, { once: true });
   let timedOut = false;
   const timeout = setTimeout(() => {
     timedOut = true;
@@ -129,61 +343,101 @@ async function requestJsonPage(
   }, 15_000);
 
   try {
-    const response = await fetch(url.href, { credentials: 'same-origin', headers, signal: controller.signal,
-      ...(probe ? { ...probe, redirect: 'error' as const } : {}),
+    const response = await fetch(url.href, {
+      credentials: "same-origin",
+      headers,
+      signal: controller.signal,
+      ...(probe ? { ...probe, redirect: "error" as const } : {}),
     });
     controller.signal.throwIfAborted();
-    if (response.status === 401 || response.status === 403) throw new LmsRequestError('AUTH_REQUIRED', response.status);
-    if (probe && response.status === 409) throw new LmsRequestError('STORAGE_CONFLICT', 409);
-    if (!response.ok && !(probe?.method === 'GET' && response.status === 400)) throw new LmsRequestError('REQUEST_FAILED', response.status);
-    if (!isCanvasUrl(response.url)) throw new LmsRequestError('INVALID_RESPONSE');
-    if (probe && new URL(response.url).pathname !== url.pathname) throw new LmsRequestError('AUTH_REQUIRED');
+    if (response.status === 401 || response.status === 403)
+      throw new LmsRequestError("AUTH_REQUIRED", response.status);
+    if (probe && response.status === 409)
+      throw new LmsRequestError("STORAGE_CONFLICT", 409);
+    if (!response.ok && !(probe?.method === "GET" && response.status === 400))
+      throw new LmsRequestError("REQUEST_FAILED", response.status);
+    if (!isCanvasUrl(response.url))
+      throw new LmsRequestError("INVALID_RESPONSE");
+    if (probe && new URL(response.url).pathname !== url.pathname)
+      throw new LmsRequestError("AUTH_REQUIRED");
     const text = await response.text();
     controller.signal.throwIfAborted();
-    if (probe && /^\s*</.test(text)) throw new LmsRequestError('AUTH_REQUIRED');
+    if (probe && /^\s*</.test(text)) throw new LmsRequestError("AUTH_REQUIRED");
     let data: unknown;
     try {
-      data = JSON.parse(text.startsWith('while(1);') ? text.slice('while(1);'.length) : text);
+      data = JSON.parse(
+        text.startsWith("while(1);") ? text.slice("while(1);".length) : text,
+      );
     } catch {
-      throw new LmsRequestError('INVALID_RESPONSE');
+      throw new LmsRequestError("INVALID_RESPONSE");
     }
     if (!response.ok) {
-      if (!z.object({ message: z.literal('no data for scope') }).safeParse(data).success) throw new LmsRequestError('REQUEST_FAILED', response.status);
+      if (
+        !z.object({ message: z.literal("no data for scope") }).safeParse(data)
+          .success
+      )
+        throw new LmsRequestError("REQUEST_FAILED", response.status);
       data = null;
-    } else if (probe && (data === null || typeof data !== 'object' || Array.isArray(data))) throw new LmsRequestError('INVALID_RESPONSE');
-    return { data, url: response.url, link: response.headers.get('Link') };
+    } else if (
+      probe &&
+      (data === null || typeof data !== "object" || Array.isArray(data))
+    )
+      throw new LmsRequestError("INVALID_RESPONSE");
+    return { data, url: response.url, link: response.headers.get("Link") };
   } catch (error) {
     signal.throwIfAborted();
-    if (timedOut) throw new LmsRequestError('REQUEST_TIMEOUT');
+    if (timedOut) throw new LmsRequestError("REQUEST_TIMEOUT");
     if (error instanceof LmsRequestError) throw error;
-    throw new LmsRequestError('REQUEST_FAILED');
+    throw new LmsRequestError("REQUEST_FAILED");
   } finally {
     clearTimeout(timeout);
-    signal.removeEventListener('abort', abort);
+    signal.removeEventListener("abort", abort);
   }
 }
 
-export function canvasPageUrl(value: string, base: string, pathname: string): string {
+export function canvasPageUrl(
+  value: string,
+  base: string,
+  pathname: string,
+): string {
   try {
     const url = new URL(value, base);
-    if (url.origin === 'https://canvas.ssu.ac.kr' && url.pathname === pathname &&
-      !url.username && !url.password && !url.hash) return url.href;
-  } catch { /* Invalid pagination URLs are response errors. */ }
-  throw new LmsRequestError('INVALID_RESPONSE');
+    if (
+      url.origin === "https://canvas.ssu.ac.kr" &&
+      url.pathname === pathname &&
+      !url.username &&
+      !url.password &&
+      !url.hash
+    )
+      return url.href;
+  } catch {
+    /* Invalid pagination URLs are response errors. */
+  }
+  throw new LmsRequestError("INVALID_RESPONSE");
 }
 
-export function nextCanvasPage(link: string | null, base: string, pathname: string): string | null {
+export function nextCanvasPage(
+  link: string | null,
+  base: string,
+  pathname: string,
+): string | null {
   if (!link) return null;
   let next: string | null = null;
   for (const part of link.split(/,\s*(?=<)/)) {
-    const entry = /^\s*<([^<>]+)>\s*((?:;\s*[\w-]+\s*=\s*(?:"[^"]*"|[^;\s,"]+)\s*)*)$/.exec(part);
-    if (!entry) throw new LmsRequestError('INVALID_RESPONSE');
-    const relations = [...entry[2]!.matchAll(/;\s*([\w-]+)\s*=\s*(?:"([^"]*)"|([^;\s,"]+))/g)]
-      .filter(parameter => parameter[1]!.toLowerCase() === 'rel');
-    if (relations.length !== 1) throw new LmsRequestError('INVALID_RESPONSE');
+    const entry =
+      /^\s*<([^<>]+)>\s*((?:;\s*[\w-]+\s*=\s*(?:"[^"]*"|[^;\s,"]+)\s*)*)$/.exec(
+        part,
+      );
+    if (!entry) throw new LmsRequestError("INVALID_RESPONSE");
+    const relations = [
+      ...entry[2]!.matchAll(/;\s*([\w-]+)\s*=\s*(?:"([^"]*)"|([^;\s,"]+))/g),
+    ].filter((parameter) => parameter[1]!.toLowerCase() === "rel");
+    if (relations.length !== 1) throw new LmsRequestError("INVALID_RESPONSE");
     const relation = relations[0]!;
-    if ((relation[2] ?? relation[3]!).toLowerCase().split(/\s+/).includes('next')) {
-      if (next) throw new LmsRequestError('INVALID_RESPONSE');
+    if (
+      (relation[2] ?? relation[3]!).toLowerCase().split(/\s+/).includes("next")
+    ) {
+      if (next) throw new LmsRequestError("INVALID_RESPONSE");
       next = canvasPageUrl(entry[1]!, base, pathname);
     }
   }
