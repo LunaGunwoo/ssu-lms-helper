@@ -1,13 +1,19 @@
 // @vitest-environment jsdom
-import { act } from 'react';
-import { createRoot, type Root } from 'react-dom/client';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { TodoPanel } from '../src/ui/panel';
-import type { EditActions, EditableNote } from '../src/lms/planner-edit';
-import { LmsRequestError } from '../src/lms/client';
-import { emptySection, type DetailLoader, type PanelState, type TaskDetail, type TaskRow } from '../src/ui/model';
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { TodoPanel } from "../src/ui/panel";
+import type { EditActions, EditableNote } from "../src/lms/planner-edit";
+import { LmsRequestError } from "../src/lms/client";
+import {
+  emptySection,
+  type DetailLoader,
+  type PanelState,
+  type TaskDetail,
+  type TaskRow,
+} from "../src/ui/model";
 
-vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
 let root: Root;
 let container: HTMLDivElement;
 let referenceX = 100;
@@ -16,195 +22,579 @@ let contentX = 40;
 let contentWidth = 800;
 let resizeContent = () => {};
 let disconnectContent = vi.fn();
-const assignment: TaskRow = { key: 'assignment:1:2', courseId: '1', termId: '10', courseName: 'Fixture course', title: 'Fixture task', type: '과제', due: { kind: 'none' }, href: 'https://canvas.ssu.ac.kr/courses/1/assignments/2', note: '' };
-const note: TaskRow = { key: 'planner:1', courseName: '공통', title: 'Fixture note', type: '개인', markedComplete: false, details: '<script>Plain text</script>\nSecond line', due: { kind: 'none' }, note: '' };
-const state: PanelState = { busy: false, message: '', assignments: { status: 'confirmed', rows: [assignment] }, videos: emptySection('confirmed'), planner: { status: 'confirmed', rows: [note] }, personal: { status: 'saved', pending: 0, records: [] } };
+const assignment: TaskRow = {
+  key: "assignment:1:2",
+  courseId: "1",
+  termId: "10",
+  courseName: "Fixture course",
+  title: "Fixture task",
+  type: "과제",
+  due: { kind: "none" },
+  href: "https://canvas.ssu.ac.kr/courses/1/assignments/2",
+  note: "",
+};
+const note: TaskRow = {
+  key: "planner:1",
+  courseName: "공통",
+  title: "Fixture note",
+  type: "개인",
+  markedComplete: false,
+  details: "<script>Plain text</script>\nSecond line",
+  due: { kind: "none" },
+  note: "",
+};
+const state: PanelState = {
+  busy: false,
+  message: "",
+  assignments: { status: "confirmed", rows: [assignment] },
+  videos: emptySection("confirmed"),
+  planner: { status: "confirmed", rows: [note] },
+  personal: { status: "saved", pending: 0, records: [] },
+};
 beforeEach(() => {
-  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-  vi.stubGlobal('ResizeObserver', class {
-    constructor(private callback: ResizeObserverCallback) {}
-    observe(element: Element) { if (element.classList.contains('task-list')) { resizeContent = () => this.callback([], this as unknown as ResizeObserver); disconnectContent = this.disconnect; } }
-    unobserve() {}
-    disconnect = vi.fn();
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      constructor(private callback: ResizeObserverCallback) {}
+      observe(element: Element) {
+        if (element.classList.contains("task-list")) {
+          resizeContent = () =>
+            this.callback([], this as unknown as ResizeObserver);
+          disconnectContent = this.disconnect;
+        }
+      }
+      unobserve() {}
+      disconnect = vi.fn();
+    },
+  );
+  referenceX = 100;
+  referenceY = 100;
+  contentX = 40;
+  contentWidth = 800;
+  resizeContent = () => {};
+  const rect = (x: number, y: number, width: number, height: number) => ({
+    x,
+    y,
+    left: x,
+    top: y,
+    right: x + width,
+    bottom: y + height,
+    width,
+    height,
+    toJSON() {},
   });
-  referenceX = 100; referenceY = 100; contentX = 40; contentWidth = 800; resizeContent = () => {};
-  const rect = (x: number, y: number, width: number, height: number) => ({ x, y, left: x, top: y, right: x + width, bottom: y + height, width, height, toJSON() {} });
-  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
-    if (this === document.documentElement || this === document.body) return rect(0, 0, 1200, 900);
-    if (this.classList.contains('task-list')) return rect(contentX, 80, contentWidth, 700);
-    return this.classList.contains('task-detail') ? rect(0, 0, parseFloat(this.style.width) || 500, 300) : rect(referenceX, referenceY, 200, 30);
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(
+    function (this: HTMLElement) {
+      if (this === document.documentElement || this === document.body)
+        return rect(0, 0, 1200, 900);
+      if (this.classList.contains("task-list"))
+        return rect(contentX, 80, contentWidth, 700);
+      return this.classList.contains("task-detail")
+        ? rect(0, 0, parseFloat(this.style.width) || 500, 300)
+        : rect(referenceX, referenceY, 200, 30);
+    },
+  );
+  vi.spyOn(HTMLElement.prototype, "getClientRects").mockImplementation(
+    function (this: HTMLElement) {
+      return [this.getBoundingClientRect()] as unknown as DOMRectList;
+    },
+  );
+  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1200);
+  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(900);
+  vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockImplementation(
+    function (this: HTMLElement) {
+      return this.classList.contains("task-detail")
+        ? parseFloat(this.style.width) || 500
+        : 200;
+    },
+  );
+  vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(
+    function (this: HTMLElement) {
+      return this.classList.contains("task-detail") ? 300 : 30;
+    },
+  );
+  container = document.createElement("div");
+  document.body.append(container);
+  root = createRoot(container);
+});
+afterEach(async () => {
+  await act(async () => root.unmount());
+  document.body.innerHTML = "";
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+const click = async (element: Element) => {
+  await act(async () => {
+    (element as HTMLElement).focus();
+    (element as HTMLElement).click();
   });
-  vi.spyOn(HTMLElement.prototype, 'getClientRects').mockImplementation(function (this: HTMLElement) { return [this.getBoundingClientRect()] as unknown as DOMRectList; });
-  vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(1200); vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(900);
-  vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockImplementation(function (this: HTMLElement) { return this.classList.contains('task-detail') ? parseFloat(this.style.width) || 500 : 200; });
-  vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) { return this.classList.contains('task-detail') ? 300 : 30; });
-  container = document.createElement('div'); document.body.append(container); root = createRoot(container);
+};
+const trigger = (key: string) =>
+  [...container.querySelectorAll<HTMLButtonElement>(".task-trigger")].find(
+    (button) => button.textContent?.includes(key),
+  )!;
+it("confirms deletion inside the detail, cancels without writing and closes after deletion", async () => {
+  const remove = vi.fn(async () => true),
+    recheck = vi.fn(async () => false);
+  await act(async () =>
+    root.render(
+      <TodoPanel
+        state={state}
+        refresh={() => {}}
+        deleteActions={{ remove, recheck }}
+      />,
+    ),
+  );
+  await click(trigger(note.title));
+  await click(container.querySelector('[aria-label="개인 할 일 삭제"]')!);
+  expect(container.querySelector('[role="dialog"]')?.textContent).toContain(
+    "정말로 삭제 하시겠습니까?",
+  );
+  const button = (text: string) =>
+    [...container.querySelectorAll("button")].find(
+      (b) => b.textContent === text,
+    )!;
+  await click(button("취소"));
+  expect(remove).not.toHaveBeenCalled();
+  await click(container.querySelector('[aria-label="개인 할 일 삭제"]')!);
+  await click(button("삭제"));
+  expect(remove).toHaveBeenCalledExactlyOnceWith("1");
+  expect(container.querySelector('[role="dialog"]')).toBeNull();
 });
-afterEach(async () => { await act(async () => root.unmount()); document.body.innerHTML = ''; vi.restoreAllMocks(); vi.unstubAllGlobals(); });
-const click = async (element: Element) => { await act(async () => { (element as HTMLElement).focus(); (element as HTMLElement).click(); }); };
-const trigger = (key: string) => [...container.querySelectorAll<HTMLButtonElement>('.task-trigger')].find(button => button.textContent?.includes(key))!;
-it('confirms deletion inside the detail, cancels without writing and closes after deletion', async () => {
-  const remove = vi.fn(async () => true), recheck = vi.fn(async () => false);
-  await act(async () => root.render(<TodoPanel state={state} refresh={() => {}} deleteActions={{ remove, recheck }} />));
-  await click(trigger(note.title)); await click(container.querySelector('[aria-label="개인 할 일 삭제"]')!);
-  expect(container.querySelector('[role="dialog"]')?.textContent).toContain('정말로 삭제 하시겠습니까?');
-  const button = (text: string) => [...container.querySelectorAll('button')].find(b => b.textContent === text)!;
-  await click(button('취소')); expect(remove).not.toHaveBeenCalled();
-  await click(container.querySelector('[aria-label="개인 할 일 삭제"]')!); await click(button('삭제'));
-  expect(remove).toHaveBeenCalledExactlyOnceWith('1'); expect(container.querySelector('[role="dialog"]')).toBeNull();
-});
-it('edits a personal note in place, retains its draft after closing and returns to updated details', async () => {
-  const original: EditableNote = { id: '1', userId: '42', title: note.title, details: 'Memo', courseId: null, due: { kind: 'known', at: '2026-11-15T14:59:31Z' }, workflowState: 'active', courseLocked: false };
-  let latest = { ...state, plannerAccount: 'fixture' };
-  const save = vi.fn<EditActions['save']>(async (_base, patch) => {
+it("edits a personal note in place, retains its draft after closing and returns to updated details", async () => {
+  const original: EditableNote = {
+    id: "1",
+    userId: "42",
+    title: note.title,
+    details: "Memo",
+    courseId: null,
+    due: { kind: "known", at: "2026-11-15T14:59:31Z" },
+    workflowState: "active",
+    courseLocked: false,
+  };
+  let latest = { ...state, plannerAccount: "fixture" };
+  const save = vi.fn<EditActions["save"]>(async (_base, patch) => {
     const changed = { ...original, title: patch.title! };
-    latest = { ...latest, planner: { status: 'confirmed', rows: [{ ...note, title: changed.title }] } };
-    render(); return { status: 'saved', note: changed };
+    latest = {
+      ...latest,
+      planner: {
+        status: "confirmed",
+        rows: [{ ...note, title: changed.title }],
+      },
+    };
+    render();
+    return { status: "saved", note: changed };
   });
-  const actions: EditActions = { read: vi.fn(async () => original), save, recheck: vi.fn() };
-  const render = () => root.render(<TodoPanel state={latest} refresh={() => {}} editActions={actions} />);
-  await act(async () => render()); await click(trigger(note.title));
+  const actions: EditActions = {
+    read: vi.fn(async () => original),
+    save,
+    recheck: vi.fn(),
+  };
+  const render = () =>
+    root.render(
+      <TodoPanel state={latest} refresh={() => {}} editActions={actions} />,
+    );
+  await act(async () => render());
+  await click(trigger(note.title));
   await click(container.querySelector('[aria-label="개인 할 일 수정"]')!);
-  const input = container.querySelector('form input') as HTMLInputElement;
+  const input = container.querySelector("form input") as HTMLInputElement;
   expect(input.value).toBe(note.title);
-  expect(container.querySelector('form')?.textContent).not.toContain('최신 내용 다시 불러오기');
-  expect((container.querySelector('.planner-submit') as HTMLButtonElement).disabled).toBe(true);
-  await act(async () => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, 'Edited'); input.dispatchEvent(new Event('input', { bubbles: true })); });
+  expect(
+    container.querySelector(".task-detail-footer .planner-submit"),
+  ).not.toBeNull();
+  expect(
+    container.querySelector(".planner-submit")?.closest(".task-detail-scroll"),
+  ).toBeNull();
+  expect(container.querySelector("form")?.textContent).not.toContain(
+    "최신 내용 다시 불러오기",
+  );
+  expect(
+    (container.querySelector(".planner-submit") as HTMLButtonElement).disabled,
+  ).toBe(true);
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(
+      HTMLInputElement.prototype,
+      "value",
+    )!.set!.call(input, "Edited");
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
   await click(container.querySelector('[aria-label="상세 닫기"]')!);
-  await click(trigger(note.title)); await click(container.querySelector('[aria-label="개인 할 일 수정"]')!);
-  expect((container.querySelector('form input') as HTMLInputElement).value).toBe('Edited');
-  await click(container.querySelector('.planner-submit')!);
-  expect(save).toHaveBeenCalledExactlyOnceWith(original, { title: 'Edited' });
-  expect(container.querySelector('form')).toBeNull(); expect(container.querySelector('[role="dialog"]')?.textContent).toContain('Edited');
-  expect(container.querySelector('[aria-label="개인 할 일 수정"]')).not.toBeNull();
+  await click(trigger(note.title));
+  await click(container.querySelector('[aria-label="개인 할 일 수정"]')!);
+  expect(
+    (container.querySelector("form input") as HTMLInputElement).value,
+  ).toBe("Edited");
+  await click(container.querySelector(".planner-submit")!);
+  expect(save).toHaveBeenCalledExactlyOnceWith(original, { title: "Edited" });
+  expect(container.querySelector("form")).toBeNull();
+  expect(container.querySelector('[role="dialog"]')?.textContent).toContain(
+    "Edited",
+  );
+  expect(
+    container.querySelector('[aria-label="개인 할 일 수정"]'),
+  ).not.toBeNull();
 });
-it('opens the creation form, preserves its draft across dismissal, and submits Korea time once', async () => {
-  const submit = vi.fn(async () => true), recheck = vi.fn();
-  const latest = { ...state, plannerAccount: 'fixture', availableCourses: [{ id: '1', name: 'Fixture course' }], creation: { ready: true, saving: false, unresolved: [], reviewed: false, message: '' } };
-  await act(async () => root.render(<TodoPanel state={latest} refresh={() => {}} createActions={{ submit, recheck }} />));
+it("opens the creation form, preserves its draft across dismissal, and submits Korea time once", async () => {
+  const submit = vi.fn(async () => true),
+    recheck = vi.fn();
+  const latest = {
+    ...state,
+    plannerAccount: "fixture",
+    availableCourses: [{ id: "1", name: "Fixture course" }],
+    creation: {
+      ready: true,
+      saving: false,
+      unresolved: [],
+      reviewed: false,
+      message: "",
+    },
+  };
+  await act(async () =>
+    root.render(
+      <TodoPanel
+        state={latest}
+        refresh={() => {}}
+        createActions={{ submit, recheck }}
+      />,
+    ),
+  );
   await click(container.querySelector('[aria-label="개인 할 일 추가"]')!);
-  const input = container.querySelector('form input') as HTMLInputElement;
+  const input = container.querySelector("form input") as HTMLInputElement;
   expect(document.activeElement).toBe(input);
-  const set = (element: HTMLInputElement, value: string) => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(element, value); element.dispatchEvent(new Event('input', { bubbles: true })); };
-  await act(async () => set(input, 'Fixture created note'));
+  const set = (element: HTMLInputElement, value: string) => {
+    Object.getOwnPropertyDescriptor(
+      HTMLInputElement.prototype,
+      "value",
+    )!.set!.call(element, value);
+    element.dispatchEvent(new Event("input", { bubbles: true }));
+  };
+  await act(async () => set(input, "Fixture created note"));
   await click(container.querySelector('[aria-label="상세 닫기"]')!);
   await click(container.querySelector('[aria-label="개인 할 일 추가"]')!);
-  expect((container.querySelector('form input') as HTMLInputElement).value).toBe('Fixture created note');
-  await act(async () => set(container.querySelector('[type="datetime-local"]')!, '2026-11-15T23:59'));
-  const submitButton = container.querySelector<HTMLButtonElement>('.task-detail-heading button[type="submit"]')!;
-  expect(submitButton.form).toBe(container.querySelector('form'));
-  expect(submitButton.nextElementSibling?.getAttribute('aria-label')).toBe('상세 닫기');
-  await act(async () => { submitButton.click(); submitButton.click(); });
-  expect(submit).toHaveBeenCalledExactlyOnceWith({ title: 'Fixture created note', details: '', courseId: null, todoDate: '2026-11-15T14:59:00.000Z' }, false);
-  expect(container.querySelector('form')).toBeNull();
+  expect(
+    (container.querySelector("form input") as HTMLInputElement).value,
+  ).toBe("Fixture created note");
+  await act(async () =>
+    set(
+      container.querySelector('[type="datetime-local"]')!,
+      "2026-11-15T23:59",
+    ),
+  );
+  const submitButton = container.querySelector<HTMLButtonElement>(
+    '.task-detail-footer button[type="submit"]',
+  )!;
+  expect(submitButton.form).toBe(container.querySelector("form"));
+  expect(submitButton.closest(".task-detail-scroll")).toBeNull();
+  expect(container.querySelectorAll(".planner-submit")).toHaveLength(1);
+  expect(
+    container.querySelector('.task-detail-heading button[type="submit"]'),
+  ).toBeNull();
+  await act(async () => {
+    submitButton.click();
+    submitButton.click();
+  });
+  expect(submit).toHaveBeenCalledExactlyOnceWith(
+    {
+      title: "Fixture created note",
+      details: "",
+      courseId: null,
+      todoDate: "2026-11-15T14:59:00.000Z",
+    },
+    false,
+  );
+  expect(container.querySelector("form")).toBeNull();
 });
 
-it('opens a plain personal memo outside the scrolling list without another API request', async () => {
-  const loadDetail = vi.fn(); await act(async () => root.render(<TodoPanel state={state} refresh={() => {}} loadDetail={loadDetail} />));
+it("opens a plain personal memo outside the scrolling list without another API request", async () => {
+  const loadDetail = vi.fn();
+  await act(async () =>
+    root.render(
+      <TodoPanel state={state} refresh={() => {}} loadDetail={loadDetail} />,
+    ),
+  );
   await click(trigger(note.title));
   const dialog = container.querySelector('[role="dialog"]')!;
-  expect(dialog).not.toBeNull(); expect(dialog.closest('.task-list')).toBeNull(); expect((dialog as HTMLElement).style.position).toBe('fixed');
-  expect(dialog.textContent).toContain(note.details); expect(dialog.querySelector('script')).toBeNull(); expect(dialog.textContent).toContain('예정 일시');
-  expect(loadDetail).not.toHaveBeenCalled(); expect(trigger(note.title).getAttribute('aria-expanded')).toBe('true');
+  expect(dialog).not.toBeNull();
+  expect(dialog.closest(".task-list")).toBeNull();
+  expect((dialog as HTMLElement).style.position).toBe("fixed");
+  expect(dialog.textContent).toContain(note.details);
+  expect(dialog.querySelector("script")).toBeNull();
+  expect(dialog.textContent).toContain("예정 일시");
+  expect(loadDetail).not.toHaveBeenCalled();
+  expect(trigger(note.title).getAttribute("aria-expanded")).toBe("true");
   await click(dialog.querySelector('[aria-label="상세 닫기"]')!);
   expect(container.querySelector('[role="dialog"]')).toBeNull();
 });
-it('keeps assignment loading, failure, retry and structured content distinct, with original links inside', async () => {
+it("keeps assignment loading, failure, retry and structured content distinct, with original links inside", async () => {
   let finish!: (detail: TaskDetail) => void;
-  const loadDetail = vi.fn<DetailLoader>().mockRejectedValueOnce(new LmsRequestError('REQUEST_FAILED', 403)).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
-  await act(async () => root.render(<TodoPanel state={state} refresh={() => {}} loadDetail={loadDetail} />));
+  const loadDetail = vi
+    .fn<DetailLoader>()
+    .mockRejectedValueOnce(new LmsRequestError("REQUEST_FAILED", 403))
+    .mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    );
+  await act(async () =>
+    root.render(
+      <TodoPanel state={state} refresh={() => {}} loadDetail={loadDetail} />,
+    ),
+  );
   await click(trigger(assignment.title));
-  expect(container.querySelector('[role="dialog"]')?.textContent).toContain('이 과제에 접근할 수 없습니다.');
-  await click(container.querySelector('[aria-label="세부 정보 다시 불러오기"]')!);
-  expect(container.querySelector('[role="dialog"]')?.textContent).toContain('불러오는 중');
-  await act(async () => finish({ title: 'Fresh fixture title', due: { kind: 'none' }, body: { kind: 'html', value: '<table><tr><td>Cell</td></tr></table><a href="/files/3?wrap=1">Attachment</a><img src="/files/4/preview">' } }));
+  expect(container.querySelector('[role="dialog"]')?.textContent).toContain(
+    "이 과제에 접근할 수 없습니다.",
+  );
+  await click(
+    container.querySelector('[aria-label="세부 정보 다시 불러오기"]')!,
+  );
+  expect(container.querySelector('[role="dialog"]')?.textContent).toContain(
+    "불러오는 중",
+  );
+  await act(async () =>
+    finish({
+      title: "Fresh fixture title",
+      due: { kind: "none" },
+      body: {
+        kind: "html",
+        value:
+          '<table><tr><td>Cell</td></tr></table><a href="/files/3?wrap=1">Attachment</a><img src="/files/4/preview">',
+      },
+    }),
+  );
   const dialog = container.querySelector('[role="dialog"]')!;
-  expect(dialog.querySelector('td')?.textContent).toBe('Cell'); expect(dialog.querySelector('h3 a')?.getAttribute('href')).toBe(assignment.href);
-  expect([...dialog.querySelectorAll('a')].map(link => link.href)).toContain('https://canvas.ssu.ac.kr/files/3?wrap=1');
-  expect([...dialog.querySelectorAll('a')].every(link => link.target === '_blank' && link.rel === 'noopener noreferrer')).toBe(true);
+  expect(dialog.querySelector("td")?.textContent).toBe("Cell");
+  expect(dialog.querySelector("h3 a")?.getAttribute("href")).toBe(
+    assignment.href,
+  );
+  expect([...dialog.querySelectorAll("a")].map((link) => link.href)).toContain(
+    "https://canvas.ssu.ac.kr/files/3?wrap=1",
+  );
+  expect(
+    [...dialog.querySelectorAll("a")].every(
+      (link) => link.target === "_blank" && link.rel === "noopener noreferrer",
+    ),
+  ).toBe(true);
   expect(loadDetail).toHaveBeenCalledTimes(2);
 });
-it('cancels requests on item changes and ignores a late result, then closes on source removal', async () => {
-  const second = { ...assignment, key: 'assignment:1:3', title: 'Other fixture', href: 'https://canvas.ssu.ac.kr/courses/1/assignments/3' };
-  const calls: { signal: AbortSignal; finish: (detail: TaskDetail) => void }[] = [];
-  const loadDetail: DetailLoader = (_row, signal) => new Promise(resolve => calls.push({ signal, finish: resolve }));
-  const latest = { ...state, assignments: { status: 'confirmed' as const, rows: [assignment, second] } };
-  await act(async () => root.render(<TodoPanel state={latest} refresh={() => {}} loadDetail={loadDetail} />));
-  await click(trigger(assignment.title)); await click(trigger(second.title));
+it("cancels requests on item changes and ignores a late result, then closes on source removal", async () => {
+  const second = {
+    ...assignment,
+    key: "assignment:1:3",
+    title: "Other fixture",
+    href: "https://canvas.ssu.ac.kr/courses/1/assignments/3",
+  };
+  const calls: { signal: AbortSignal; finish: (detail: TaskDetail) => void }[] =
+    [];
+  const loadDetail: DetailLoader = (_row, signal) =>
+    new Promise((resolve) => calls.push({ signal, finish: resolve }));
+  const latest = {
+    ...state,
+    assignments: { status: "confirmed" as const, rows: [assignment, second] },
+  };
+  await act(async () =>
+    root.render(
+      <TodoPanel state={latest} refresh={() => {}} loadDetail={loadDetail} />,
+    ),
+  );
+  await click(trigger(assignment.title));
+  await click(trigger(second.title));
   expect(calls[0]!.signal.aborted).toBe(true);
-  await act(async () => calls[0]!.finish({ title: 'Late result', due: { kind: 'none' }, body: { kind: 'text', value: 'OLD BODY' } }));
-  expect(container.querySelector('[role="dialog"]')?.textContent).not.toContain('OLD BODY');
-  await act(async () => calls[1]!.finish({ title: second.title, due: { kind: 'none' }, body: { kind: 'text', value: 'New body' } }));
-  expect(container.querySelector('[role="dialog"]')?.textContent).toContain('New body');
-  await act(async () => root.render(<TodoPanel state={{ ...latest, assignments: emptySection('confirmed') }} refresh={() => {}} loadDetail={loadDetail} />));
-  expect(container.querySelector('[role="dialog"]')).toBeNull(); expect(calls[1]!.signal.aborted).toBe(true);
+  await act(async () =>
+    calls[0]!.finish({
+      title: "Late result",
+      due: { kind: "none" },
+      body: { kind: "text", value: "OLD BODY" },
+    }),
+  );
+  expect(container.querySelector('[role="dialog"]')?.textContent).not.toContain(
+    "OLD BODY",
+  );
+  await act(async () =>
+    calls[1]!.finish({
+      title: second.title,
+      due: { kind: "none" },
+      body: { kind: "text", value: "New body" },
+    }),
+  );
+  expect(container.querySelector('[role="dialog"]')?.textContent).toContain(
+    "New body",
+  );
+  await act(async () =>
+    root.render(
+      <TodoPanel
+        state={{ ...latest, assignments: emptySection("confirmed") }}
+        refresh={() => {}}
+        loadDetail={loadDetail}
+      />,
+    ),
+  );
+  expect(container.querySelector('[role="dialog"]')).toBeNull();
+  expect(calls[1]!.signal.aborted).toBe(true);
 });
-it('does not open from a checkbox, and closes with Escape or an outside press', async () => {
-  const change = vi.fn(); await act(async () => root.render(<TodoPanel state={state} refresh={() => {}} change={change} />));
-  await click(container.querySelector('input')!); expect(change).toHaveBeenCalledOnce(); expect(container.querySelector('[role="dialog"]')).toBeNull();
-  await click(trigger(note.title));
-  await act(async () => container.querySelector('[aria-label="상세 닫기"]')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
+it("does not open from a checkbox, and closes with Escape or an outside press", async () => {
+  const change = vi.fn();
+  await act(async () =>
+    root.render(<TodoPanel state={state} refresh={() => {}} change={change} />),
+  );
+  await click(container.querySelector("input")!);
+  expect(change).toHaveBeenCalledOnce();
   expect(container.querySelector('[role="dialog"]')).toBeNull();
   await click(trigger(note.title));
-  await act(async () => document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, composed: true })));
+  await act(async () =>
+    container
+      .querySelector('[aria-label="상세 닫기"]')!
+      .dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+      ),
+  );
+  expect(container.querySelector('[role="dialog"]')).toBeNull();
+  await click(trigger(note.title));
+  await act(async () =>
+    document.body.dispatchEvent(
+      new PointerEvent("pointerdown", { bubbles: true, composed: true }),
+    ),
+  );
   expect(container.querySelector('[role="dialog"]')).toBeNull();
 });
-it('preserves focus handling and live memo updates inside a ShadowRoot', async () => {
-  await act(async () => root.unmount()); const host = document.createElement('div'); document.body.append(host);
-  const shadow = host.attachShadow({ mode: 'open' }); shadow.append(container); root = createRoot(container);
-  await act(async () => root.render(<TodoPanel state={state} refresh={() => {}} />));
-  const focus = vi.spyOn(HTMLElement.prototype, 'focus');
-  const opener = trigger(note.title); await click(opener);
-  await vi.waitFor(() => expect(shadow.activeElement).toBe(container.querySelector('[aria-label="상세 닫기"]')));
-  expect(focus.mock.calls.some((args, index) => focus.mock.contexts[index] === shadow.activeElement && args[0]?.preventScroll)).toBe(true);
-  await act(async () => root.render(<TodoPanel state={{ ...state, planner: { status: 'confirmed', rows: [{ ...note, details: 'Updated memo' }] } }} refresh={() => {}} />));
-  expect(container.querySelector('[role="dialog"]')?.textContent).toContain('Updated memo');
+it("preserves focus handling and live memo updates inside a ShadowRoot", async () => {
+  await act(async () => root.unmount());
+  const host = document.createElement("div");
+  document.body.append(host);
+  const shadow = host.attachShadow({ mode: "open" });
+  shadow.append(container);
+  root = createRoot(container);
+  await act(async () =>
+    root.render(<TodoPanel state={state} refresh={() => {}} />),
+  );
+  const focus = vi.spyOn(HTMLElement.prototype, "focus");
+  const opener = trigger(note.title);
+  await click(opener);
+  await vi.waitFor(() =>
+    expect(shadow.activeElement).toBe(
+      container.querySelector('[aria-label="상세 닫기"]'),
+    ),
+  );
+  expect(
+    focus.mock.calls.some(
+      (args, index) =>
+        focus.mock.contexts[index] === shadow.activeElement &&
+        args[0]?.preventScroll,
+    ),
+  ).toBe(true);
+  await act(async () =>
+    root.render(
+      <TodoPanel
+        state={{
+          ...state,
+          planner: {
+            status: "confirmed",
+            rows: [{ ...note, details: "Updated memo" }],
+          },
+        }}
+        refresh={() => {}}
+      />,
+    ),
+  );
+  expect(container.querySelector('[role="dialog"]')?.textContent).toContain(
+    "Updated memo",
+  );
   await click(container.querySelector('[aria-label="상세 닫기"]')!);
   await vi.waitFor(() => expect(shadow.activeElement).toBe(opener));
 });
 
-it('points at the original click while keeping the dialog aligned to the panel, with a keyboard midpoint fallback', async () => {
-  await act(async () => root.render(<TodoPanel state={state} refresh={() => {}} />));
+it("points at the original click while keeping the dialog aligned to the panel, with a keyboard midpoint fallback", async () => {
+  await act(async () =>
+    root.render(<TodoPanel state={state} refresh={() => {}} />),
+  );
   const open = async (clientX: number, detail = 1) => {
-    await act(async () => { const opener = trigger(note.title); opener.focus(); opener.dispatchEvent(new MouseEvent('click', { clientX, detail, bubbles: true, composed: true })); });
-    await vi.waitFor(() => expect(container.querySelector<SVGElement>('.task-detail > svg')?.style.left).toMatch(/px$/));
-    const dialog = container.querySelector<HTMLElement>('.task-detail')!;
-    return { arrow: parseFloat(dialog.querySelector<SVGElement>('svg')!.style.left), left: dialog.style.left, placement: dialog.dataset.placement };
+    await act(async () => {
+      const opener = trigger(note.title);
+      opener.focus();
+      opener.dispatchEvent(
+        new MouseEvent("click", {
+          clientX,
+          detail,
+          bubbles: true,
+          composed: true,
+        }),
+      );
+    });
+    await vi.waitFor(() =>
+      expect(
+        container.querySelector<SVGElement>(".task-detail > svg")?.style.left,
+      ).toMatch(/px$/),
+    );
+    const dialog = container.querySelector<HTMLElement>(".task-detail")!;
+    return {
+      arrow: parseFloat(dialog.querySelector<SVGElement>("svg")!.style.left),
+      left: dialog.style.left,
+      placement: dialog.dataset.placement,
+    };
   };
   const left = await open(120);
-  expect(left.placement).toBe('bottom');
-  await act(async () => trigger(note.title).dispatchEvent(new MouseEvent('mousemove', { clientX: 270, bubbles: true })));
-  expect(parseFloat(container.querySelector<SVGElement>('.task-detail > svg')!.style.left)).toBe(left.arrow);
+  expect(left.placement).toBe("bottom");
+  await act(async () =>
+    trigger(note.title).dispatchEvent(
+      new MouseEvent("mousemove", { clientX: 270, bubbles: true }),
+    ),
+  );
+  expect(
+    parseFloat(
+      container.querySelector<SVGElement>(".task-detail > svg")!.style.left,
+    ),
+  ).toBe(left.arrow);
   await click(container.querySelector('[aria-label="상세 닫기"]')!);
   const right = await open(280);
-  expect(right.arrow - left.arrow).toBeCloseTo(160); expect(right.left).toBe(left.left);
+  expect(right.arrow - left.arrow).toBeCloseTo(160);
+  expect(right.left).toBe(left.left);
   await click(container.querySelector('[aria-label="상세 닫기"]')!);
   const keyboard = await open(0, 0);
   expect(keyboard.arrow - left.arrow).toBeCloseTo(80);
 });
 
-it('stays below a lower row, limits height and keeps the click arrow inside the panel edge', async () => {
-  referenceX = 0; referenceY = 650;
-  await act(async () => root.render(<TodoPanel state={state} refresh={() => {}} />));
-  await act(async () => trigger(note.title).dispatchEvent(new MouseEvent('click', { clientX: 0, detail: 1, bubbles: true })));
-  await vi.waitFor(() => expect(container.querySelector<HTMLElement>('.task-detail')?.style.top).toBe('690px'));
-  const dialog = container.querySelector<HTMLElement>('.task-detail')!;
-  expect(dialog.dataset.placement).toBe('bottom');
-  expect(parseFloat(dialog.style.maxHeight)).toBeGreaterThan(0); expect(parseFloat(dialog.style.maxHeight)).toBeLessThanOrEqual(202);
-  const arrow = container.querySelector<SVGElement>('.task-detail > svg')!;
+it("stays below a lower row, limits height and keeps the click arrow inside the panel edge", async () => {
+  referenceX = 0;
+  referenceY = 650;
+  await act(async () =>
+    root.render(<TodoPanel state={state} refresh={() => {}} />),
+  );
+  await act(async () =>
+    trigger(note.title).dispatchEvent(
+      new MouseEvent("click", { clientX: 0, detail: 1, bubbles: true }),
+    ),
+  );
+  await vi.waitFor(() =>
+    expect(
+      container.querySelector<HTMLElement>(".task-detail")?.style.top,
+    ).toBe("690px"),
+  );
+  const dialog = container.querySelector<HTMLElement>(".task-detail")!;
+  expect(dialog.dataset.placement).toBe("bottom");
+  expect(parseFloat(dialog.style.maxHeight)).toBeGreaterThan(0);
+  expect(parseFloat(dialog.style.maxHeight)).toBeLessThanOrEqual(202);
+  const arrow = container.querySelector<SVGElement>(".task-detail > svg")!;
   expect(parseFloat(arrow.style.left)).toBeCloseTo(13);
 });
 
-it('follows the content area width and left padding boundary while open, then releases its observer', async () => {
-  await act(async () => root.render(<TodoPanel state={state} refresh={() => {}} />)); await click(trigger(note.title));
-  const dialog = container.querySelector<HTMLElement>('.task-detail')!;
-  await vi.waitFor(() => expect(dialog.style.width).toBe('800px'));
-  expect(dialog.style.left).toBe('40px'); expect(dialog.querySelector('.task-detail-scroll')).not.toBeNull();
-  contentX = 56.25; contentWidth = 624.5;
+it("follows the content area width and left padding boundary while open, then releases its observer", async () => {
+  await act(async () =>
+    root.render(<TodoPanel state={state} refresh={() => {}} />),
+  );
+  await click(trigger(note.title));
+  const dialog = container.querySelector<HTMLElement>(".task-detail")!;
+  await vi.waitFor(() => expect(dialog.style.width).toBe("800px"));
+  expect(dialog.style.left).toBe("40px");
+  expect(dialog.querySelector(".task-detail-scroll")).not.toBeNull();
+  contentX = 56.25;
+  contentWidth = 624.5;
   await act(async () => resizeContent());
-  await vi.waitFor(() => expect(dialog.style.width).toBe('624.5px'));
-  expect(dialog.style.left).toBe('56.25px'); expect(dialog.dataset.placement).toBe('bottom');
-  const disconnect = disconnectContent; const stoppedBeforeClose = disconnect.mock.calls.length;
+  await vi.waitFor(() => expect(dialog.style.width).toBe("624.5px"));
+  expect(dialog.style.left).toBe("56.25px");
+  expect(dialog.dataset.placement).toBe("bottom");
+  const disconnect = disconnectContent;
+  const stoppedBeforeClose = disconnect.mock.calls.length;
   await click(dialog.querySelector('[aria-label="상세 닫기"]')!);
   expect(disconnect).toHaveBeenCalledTimes(stoppedBeforeClose + 1);
 });

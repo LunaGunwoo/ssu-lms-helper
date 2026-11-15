@@ -23,6 +23,14 @@
   padding: 10px;
   border-bottom: 1px solid #eee;
 }
+.task-detail-footer {
+  display: flex;
+  justify-content: flex-end;
+  flex-shrink: 0;
+  padding: 10px;
+  border-top: 1px solid #eee;
+  background: white;
+}
 .task-detail-heading h3 {
   flex: 1;
   min-width: 0;
@@ -172,7 +180,7 @@
 }
 .planner-form {
   padding: 10px;
-  overflow: auto;
+  flex-shrink: 0;
 }
 .planner-form fieldset {
   display: grid;
