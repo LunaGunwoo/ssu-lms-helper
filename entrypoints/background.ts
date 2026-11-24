@@ -41,7 +41,10 @@ export default defineBackground(() => {
         const jobs = jobsSchema.parse(message.jobs);
         // The canonical key is derived from the validated descriptor, never trusted from callers.
         if (jobs.some(job => job.key !== JSON.stringify(job.descriptor))) throw new Error('INVALID_RESPONSE');
-        broker.read(peer,z.string().parse(message.request),jobs,policySchema.parse(message.policy));
+        broker.read(peer,z.string().parse(message.request),jobs,policySchema.parse(message.policy),message.metadata===undefined?undefined:z.object({termsKey:z.string().optional(),selected:z.array(z.string().regex(/^[1-9]\d*$/))}).parse(message.metadata));
+      } else if (registered && message.type === 'finishBatch') {
+        const results=z.array(z.object({token:z.string(),outcome:z.object({value:z.unknown().optional(),error:z.string().optional(),status:z.number().optional()}).passthrough(),cacheable:z.boolean()})).parse(message.results);
+        broker.finishBatch(peer,results);for(const result of results)owned.delete(result.token);renew();
       } else if (registered && message.type === 'finish') {broker.finish(peer,message.token,message.outcome,message.cacheable === true);owned.delete(message.token);renew();}
       else if (registered && message.type === 'cancel') broker.cancel(peer,message.request);
     }).catch(() => port.disconnect()); },()=>port.disconnect());

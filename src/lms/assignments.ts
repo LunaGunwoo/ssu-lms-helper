@@ -6,6 +6,7 @@ import { getCurrentUser, type CurrentUser } from './current-user';
 import { getRestrictedCourseIds, type Course } from './courses';
 import { booleanSchema, dateSchema } from './values';
 import { readAcademic, readAssignmentBatch, consumeAssignmentValidation } from './shared-read';
+import type {ReadOutcome} from './read-broker';
 
 const workflowSchema = z.enum(['unsubmitted', 'submitted', 'pending_review', 'graded', 'unknown']).catch('unknown');
 const submissionTypeSchema = z.enum([
@@ -146,7 +147,7 @@ export async function getAssignments(courseId: string, signal: AbortSignal): Pro
 }
 
 // Return the next hidden unlock time so the page can schedule a fresh collection.
-export async function reportAssignments(courses: readonly Course[], user: CurrentUser, signal: AbortSignal, onResult?: (report: CollectionReport<AssignmentDisplay>) => void): Promise<number | null> {
+export async function reportAssignments(courses: readonly Course[], user: CurrentUser, signal: AbortSignal, onResult?: (report: CollectionReport<AssignmentDisplay>) => void, access?:ReadOutcome): Promise<number | null> {
   if (signal.aborted) return null;
   const controller = new AbortController();
   const abort = () => controller.abort();
@@ -180,7 +181,8 @@ export async function reportAssignments(courses: readonly Course[], user: Curren
     let restricted = new Set<string>();
     if (courses.length) {
       try {
-        restricted = new Set(await readAcademic<string[]>({kind:'restricted'}, controller.signal, async () => [...await getRestrictedCourseIds(controller.signal)]));
+        if(access?.error)throw new LmsRequestError(access.error as LmsRequestError['code']);
+        restricted = new Set(access ? access.value as string[] : await readAcademic<string[]>({kind:'restricted'}, controller.signal, async () => [...await getRestrictedCourseIds(controller.signal)]));
       } catch (error) {
         if (!controller.signal.aborted) {
           summary.accessCheck = 'UNAVAILABLE';

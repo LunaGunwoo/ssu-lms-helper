@@ -34,7 +34,7 @@ import { readTermSelection } from "../src/term-selection";
 import { reportTermScope, type TermScope } from "../src/lms/terms";
 import { reportCourses } from "../src/lms/courses";
 import { getAssignmentDetail, reportAssignments, dueAssignmentCourses } from "../src/lms/assignments";
-import { createAcademicReader, setAcademicReader } from '../src/lms/shared-read';
+import { createAcademicReader, setAcademicReader, readMetadata, type MetadataReadResult } from '../src/lms/shared-read';
 import { reportPendingVideos } from "../src/lms/pending-videos";
 import {
   learningListLink,
@@ -378,9 +378,12 @@ export default defineContentScript({
       scope: TermScope,
       user: CurrentUser,
       automatic = false,
+      metadata?:MetadataReadResult,
     ) => {
       stopCollection();
       if (ctx.isInvalid) return;
+      if(scope.fatal){failAll();return;}
+      if(scope.status==='LOADING'){reset('학습 정보를 조회하고 있습니다.',true);return;}
       if (scope.status !== "CONFIRMED") {
         state.termIds = [];
         state.availableCourses = [];
@@ -430,7 +433,8 @@ export default defineContentScript({
             return;
           }
         }
-        const courses = await reportCourses(scope.ids, signal);
+        if(automatic)metadata=await readMetadata(user,scope.ids,signal,false);
+        const courses = metadata ? metadata.courses : await reportCourses(scope.ids, signal);
         if (signal.aborted) return;
         if (!courses) {
           reset("과목을 조회하지 못했습니다. 새로고침으로 다시 시도해 주세요.");
@@ -498,6 +502,7 @@ export default defineContentScript({
             state = { ...state, assignments: section };
             paint();
           },
+          metadata?.access,
         );
         await pendingVideos;
         if (!isCurrentScope()) return;
@@ -554,7 +559,7 @@ export default defineContentScript({
             return;
           }
           detailUser = user;
-          setAcademicReader(createAcademicReader(user, refreshDemand ? {kind:'manual',demand:refreshDemand} : {kind:'ttl'}));
+          setAcademicReader(createAcademicReader(user, refreshDemand ? {kind:'manual',demand:refreshDemand} : {kind:'ttl'},undefined,true));
           refreshDemand = undefined;
           planner = startPlannerSession(user, signal, (result) => {
             if (signal.aborted || ctx.isInvalid || !isDashboard(document))
@@ -651,8 +656,8 @@ export default defineContentScript({
               }
             });
           } else void personal?.sync();
-          return reportTermScope(user, document, signal, (scope) => {
-            if (!signal.aborted) onTermScope(scope, user);
+          return reportTermScope(user, document, signal, (scope,metadata) => {
+            if (!signal.aborted) onTermScope(scope, user,false,metadata);
           });
         })
         .catch(() => {
