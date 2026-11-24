@@ -1,3 +1,4 @@
+import { plannerEntity, withPlannerLock } from './planner-binding';
 import { lifecycleSchema, trashExpiry } from "./trash";
 import { z } from "zod";
 import { browser } from "wxt/browser";
@@ -10,7 +11,7 @@ import {
   requestPlannerDeletion,
 } from "./client";
 import { getCurrentUser, type CurrentUser } from "./current-user";
-import { getPlannerNotes, noteSchema } from "./planner";
+import { readNoteCompletion, noteSchema } from "./planner";
 import type { EditState } from "./planner-edit";
 
 export type DeleteActions = {
@@ -21,6 +22,7 @@ const journalSchema = z.object({
   account: z.string(),
   requestId: z.uuid(),
   noteId: z.string().regex(/^[1-9]\d*$/),
+  entityId: z.string().regex(/^planner:[1-9]\d*$/).optional(),
   deletedAt: z.iso.datetime().optional(),
   expiresAt: z.iso.datetime().optional(),
   phase: z.enum(["prepared", "deleting", "deleted"]),
@@ -43,16 +45,19 @@ export function startPlannerDeletion(
   signal: AbortSignal,
   publish: (states: Record<string, EditState>) => void,
   session: {
+    getNote?: (id: string) => {override:{id:string} | null} | undefined;
     acquire: (id: string) => void;
     release: (id: string) => void;
     removeContent: (id: string) => void;
   },
   fatal: () => void,
+  deleted?: (archive: unknown, lifecycle: unknown) => void,
 ) {
   let account = "",
     ready = false;
   const states: Record<string, EditState> = {},
     pending = new Map<string, Journal>();
+  const snapshots = new Map<string, unknown>();
   const status = (
     id: string,
     saving: boolean,
@@ -74,17 +79,16 @@ export function startPlannerDeletion(
     area: "archives" | "lifecycle",
     value: unknown,
   ) => {
-    await verify();
     const result = await requestPlannerArchive(
-      sourceKey(`planner:${id}`),
+      sourceKey(pending.get(id)?.entityId ?? `planner:${id}`),
       area,
       "PUT",
       signal,
       value,
     );
-    await verify();
     const data = z.object({ data: z.unknown() }).parse(result).data;
     if (!sameData(data, value)) throw new LmsRequestError("INVALID_RESPONSE");
+    return data;
   };
   const lifecycle = (r: Journal, value: "active" | "deleting" | "deleted") =>
     write(r.noteId, "lifecycle", {
@@ -104,6 +108,7 @@ export function startPlannerDeletion(
   const clear = async (id: string) => {
     await browser.storage.local.remove(key(id));
     pending.delete(id);
+    snapshots.delete(id);
   };
   const read = async (id: string) => {
     const path = `/api/v1/planner_notes/${id}`;
@@ -117,7 +122,7 @@ export function startPlannerDeletion(
         throw new LmsRequestError("REQUEST_FAILED", error.status);
       throw error;
     }
-    await verify();
+    signal.throwIfAborted();
     canvasPageUrl(page.url, "https://canvas.ssu.ac.kr", path);
     const note = noteSchema.parse(page.data);
     if (note.userId !== user.id) throw new LmsRequestError("ACCOUNT_CHANGED");
@@ -170,18 +175,18 @@ export function startPlannerDeletion(
   })();
   const complete = async (r: Journal) => {
     const remote = await requestPlannerArchive(
-      sourceKey(`planner:${r.noteId}`),
+      sourceKey(r.entityId ?? `planner:${r.noteId}`),
       "lifecycle",
       "GET",
       signal,
     );
-    await verify();
     const old =
       remote === null
         ? null
         : lifecycleSchema.parse(
             z.object({ data: z.unknown() }).parse(remote).data,
           );
+    if (old && old.mutationId !== r.requestId) { await clear(r.noteId); return; }
     if (old?.value === "expired" && old.mutationId === r.requestId) {
       await clear(r.noteId);
       return;
@@ -198,7 +203,12 @@ export function startPlannerDeletion(
       expiresAt: trashExpiry(deletedAt),
     };
     await persist(done);
-    await lifecycle(done, "deleted");
+    const confirmedLifecycle = await lifecycle(done, "deleted");
+    await verify();
+    if (deleted) {
+      const a = snapshots.has(done.noteId) ? {data:snapshots.get(done.noteId)} : await requestPlannerArchive(sourceKey(done.entityId ?? `planner:${done.noteId}`), "archives", "GET", signal);
+      deleted(z.object({data:z.unknown()}).parse(a).data, confirmedLifecycle);
+    }
     await clear(r.noteId);
   };
   const reconcile = async (id: string): Promise<boolean> => {
@@ -239,21 +249,24 @@ export function startPlannerDeletion(
       session.acquire(id);
       status(id, true, false, "");
       try {
-        const notes = await getPlannerNotes(user, signal),
+        const entityId = await plannerEntity(id, signal);
+        return await withPlannerLock(user.id + ":" + sourceKey(entityId), async () => {
+        const completion = await readNoteCompletion(user, id, signal, session.getNote?.(id)?.override?.id),
           current = await read(id);
         if (!current || current.note.workflowState === "deleted") {
           session.removeContent(id);
           status(id, false, false, "");
           return true;
         }
-        const completion = notes.items.find((n) => n.id === id);
         if (
           !completion ||
           completion.markedComplete === null ||
           current.note.due.kind === "unknown"
         )
           throw new LmsRequestError("INVALID_RESPONSE");
+        await verify();
         const r: Journal = {
+          entityId,
           account,
           requestId: crypto.randomUUID(),
           noteId: id,
@@ -264,7 +277,7 @@ export function startPlannerDeletion(
           mutationId: r.requestId,
           updatedAt: new Date().toISOString(),
           value: {
-            entityId: `planner:${id}`,
+            entityId,
             ...current.note,
             markedComplete: completion.markedComplete,
             override: completion.override,
@@ -278,6 +291,7 @@ export function startPlannerDeletion(
         )
           throw new LmsRequestError("INVALID_RESPONSE");
         await persist(r);
+        snapshots.set(id, archive);
         await write(id, "archives", archive);
         await persist({ ...r, phase: "deleting" });
         await lifecycle(r, "deleting");
@@ -285,7 +299,7 @@ export function startPlannerDeletion(
         const result = noteSchema.parse(
           await requestPlannerDeletion(id, signal),
         );
-        await verify();
+        signal.throwIfAborted();
         if (
           result.id !== id ||
           result.userId !== user.id ||
@@ -296,6 +310,7 @@ export function startPlannerDeletion(
         await complete(r);
         status(id, false, false, "");
         return true;
+        });
       } catch (error) {
         if (!signal.aborted && pending.has(id)) {
           try {

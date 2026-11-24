@@ -1,3 +1,4 @@
+import { bindingSchema, withPlannerLock } from './planner-binding';
 import { z } from "zod";
 import { sourceKey } from "../personal/model";
 import {
@@ -32,14 +33,16 @@ export const archiveSchema = z.object({
   mutationId: z.uuid(),
   updatedAt: iso,
   value: z.object({
-    entityId: z.string(),
+    entityId: z.string().regex(/^planner:[1-9]\d*$/),
     id: z.string().regex(/^[1-9]\d*$/),
     userId: z.string(),
     title: z.string().min(1),
     details: z.string(),
-    courseId: z.string().nullable(),
+    courseId: z.string().regex(/^[1-9]\d*$/).nullable(),
     due: dueSchema,
     markedComplete: z.boolean(),
+    linkedObjectType: z.enum(["announcement", "assignment", "discussion_topic", "wiki_page", "quiz"]).nullish(),
+    linkedObjectId: z.union([z.string().regex(/^[1-9]\d*$/), z.number().int().positive().transform(String)]).nullish(),
   }),
 });
 export const lifecycleSchema = z.object({
@@ -53,6 +56,7 @@ export const lifecycleSchema = z.object({
 export type TrashItem = z.infer<typeof archiveSchema>["value"] & {
   deletedAt: string;
   expiresAt: string;
+  restoring?: boolean;
 };
 export type TrashReport = {
   status: "loading" | "confirmed" | "partial" | "failed";
@@ -64,6 +68,7 @@ function decode(
   a: unknown,
   l: unknown,
   user: CurrentUser,
+  binding?: unknown,
 ): TrashItem | null {
   if (new TextEncoder().encode(JSON.stringify(a)).length > 128 * 1024)
     throw new LmsRequestError("INVALID_RESPONSE");
@@ -72,20 +77,23 @@ function decode(
     value = archive.value;
   if (value.userId !== user.id) throw new LmsRequestError("ACCOUNT_CHANGED");
   if (
-    value.entityId !== `planner:${value.id}` ||
+    !/^planner:[1-9]\d*$/.test(value.entityId) ||
     sourceKey(value.entityId) !== key
   )
     throw new LmsRequestError("INVALID_RESPONSE");
-  if (
+  const b = binding === undefined ? null : bindingSchema.parse(binding);
+  const restoring = lifecycle.value === "restoring" && b?.mutationId === lifecycle.mutationId && b.value.archiveMutationId === archive.mutationId && b.value.entityId === value.entityId;
+  if (value.entityId !== `planner:${value.id}` && (!b || b.value.entityId !== value.entityId || b.value.plannerNoteId !== value.id && b.value.previousPlannerNoteId !== value.id)) throw new LmsRequestError("INVALID_RESPONSE");
+  if (!restoring && (
     lifecycle.mutationId !== archive.mutationId ||
     !["deleted", "expired"].includes(lifecycle.value)
-  )
+  ))
     return null;
   const deletedAt = lifecycle.deletedAt ?? lifecycle.updatedAt,
     expiresAt = lifecycle.expiresAt ?? trashExpiry(deletedAt);
   if (expiresAt !== trashExpiry(deletedAt))
     throw new LmsRequestError("INVALID_RESPONSE");
-  return { ...value, deletedAt, expiresAt };
+  return { ...value, deletedAt, expiresAt, ...(restoring ? {restoring: true} : {}) };
 }
 export function startTrash(
   user: CurrentUser,
@@ -96,7 +104,8 @@ export function startTrash(
   let report: TrashReport = { status: "loading", items: [], pending: 0 },
     running = false,
     expiryTimer: ReturnType<typeof setTimeout> | undefined,
-    lastRead = 0;
+    lastRead = 0, revision = 0;
+  let restoring = new Set<string>();
   const verify = async () => {
     const actual = await getCurrentUser(signal);
     signal.throwIfAborted();
@@ -107,7 +116,7 @@ export function startTrash(
     if (!signal.aborted)
       publish({
         ...report,
-        items: report.items.filter((i) => Date.parse(i.expiresAt) > Date.now()),
+        items: report.items.filter((i) => restoring.has(i.entityId) || i.restoring || Date.parse(i.expiresAt) > Date.now()),
       });
   };
   const readArea = async (area: "archives" | "manual") => {
@@ -121,14 +130,16 @@ export function startTrash(
       throw new LmsRequestError("INVALID_RESPONSE");
     return z.record(z.string(), z.unknown()).parse(envelope.parse(result).data);
   };
-  const purge = async (key: string) => {
+  const purge = async (key: string) => withPlannerLock(user.id + ":" + key, async () => {
     await verify();
     const a = await requestPlannerArchive(key, "archives", "GET", signal);
     if (a === null) return;
     const l = await requestPlannerArchive(key, "lifecycle", "GET", signal);
     const archive = envelope.parse(a).data,
       lifecycle = lifecycleSchema.parse(envelope.parse(l).data);
-    const item = decode(key, archive, lifecycle, user);
+    const binding = await requestPlannerArchive(key, "binding", "GET", signal);
+    await verify();
+    const item = decode(key, archive, lifecycle, user, binding === null ? undefined : envelope.parse(binding).data);
     if (!item || Date.parse(item.expiresAt) > Date.now()) return;
     const path = `/api/v1/planner_notes/${item.id}`;
     try {
@@ -175,10 +186,11 @@ export function startTrash(
       )
         throw error;
     }
-  };
+  });
   const refresh = async () => {
     if (signal.aborted || running) return;
     running = true;
+    const version = revision;
     lastRead = Date.now();
     clearTimeout(expiryTimer);
     try {
@@ -194,15 +206,15 @@ export function startTrash(
       for (const [key, a] of Object.entries(archives)) {
         try {
           const entry = z
-            .object({ lifecycle: z.unknown() })
+            .object({ lifecycle: z.unknown(), binding: z.unknown().optional() })
             .safeParse(manual[key]);
           if (!entry.success) {
             invalid++;
             continue;
           }
-          const item = decode(key, a, entry.data.lifecycle, user);
+          const item = decode(key, a, entry.data.lifecycle, user, entry.data.binding);
           if (!item) continue;
-          if (Date.parse(item.expiresAt) <= Date.now()) {
+          if (!item.restoring && Date.parse(item.expiresAt) <= Date.now()) {
             try {
               await purge(key);
             } catch (error) {
@@ -230,10 +242,11 @@ export function startTrash(
           a.title.localeCompare(b.title, "ko") ||
           a.entityId.localeCompare(b.entityId),
       );
+      if (version !== revision) return;
       report = { status: invalid ? "partial" : "confirmed", items, pending };
       emit();
     } catch (error) {
-      if (!signal.aborted) {
+      if (!signal.aborted && version === revision) {
         if (
           error instanceof LmsRequestError &&
           ["ACCOUNT_CHANGED", "AUTH_REQUIRED"].includes(error.code)
@@ -283,5 +296,16 @@ export function startTrash(
   );
   emit();
   void refresh();
-  return { refresh };
+  return {
+    refresh,
+    setRestoring(entities: string[]) {if (entities.length === restoring.size && entities.every(e=>restoring.has(e))) return; restoring = new Set(entities); revision++; emit();},
+    removeRestored(entity: string) {revision++; report = {...report,items:report.items.filter(i=>i.entityId !== entity)};emit();},
+    acceptDeleted(a: unknown, l: unknown) {
+      const archive = archiveSchema.parse(a), lifecycle = lifecycleSchema.parse(l);
+      if (archive.value.userId !== user.id || archive.mutationId !== lifecycle.mutationId || lifecycle.value !== 'deleted') throw new LmsRequestError('INVALID_RESPONSE');
+      const deletedAt = lifecycle.deletedAt ?? lifecycle.updatedAt;
+      const item = {...archive.value,deletedAt,expiresAt:lifecycle.expiresAt ?? trashExpiry(deletedAt)};
+      revision++; report = {...report,items:[item,...report.items.filter(i=>i.entityId!==item.entityId)]}; emit();
+    },
+  };
 }

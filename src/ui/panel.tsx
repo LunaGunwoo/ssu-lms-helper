@@ -1,3 +1,4 @@
+import type { RestoreActions } from '../lms/planner-restore';
 import { trashDays } from "../lms/trash";
 import type { DeleteActions } from "../lms/planner-delete";
 import type { EditActions } from "../lms/planner-edit";
@@ -123,6 +124,7 @@ export function TodoPanel({
   createActions,
   editActions,
   deleteActions,
+  restoreActions,
 }: {
   state: PanelState;
   refresh: () => void;
@@ -132,6 +134,7 @@ export function TodoPanel({
   createActions?: CreateActions;
   editActions?: EditActions;
   deleteActions?: DeleteActions;
+  restoreActions?: RestoreActions;
 }) {
   const [editDrafts, setEditDrafts] = useState<Record<string, EditDraft>>({});
   const [draft, setDraft] = useState(newPlannerDraft);
@@ -183,6 +186,7 @@ export function TodoPanel({
     markedComplete: item.markedComplete,
     note: "",
     expiresAt: item.expiresAt,
+    ...(item.restoring ? {restoring:true} : {}),
   }));
   const rows = tab === "trash" ? trashRows : lists[tab];
   const detailId = useId();
@@ -200,14 +204,14 @@ export function TodoPanel({
   }, [selected, detailRow, closeDetail]);
   const saving = hasSavingChecks(state) || !!state.creation?.saving;
   const pending =
-    !!state.trash?.pending ||
+    !!state.trash?.pending || Object.values(state.restorations ?? {}).some(r => r.uncertain) ||
     saving ||
     Object.values(state.deletions ?? {}).some((item) => item.uncertain) ||
     Object.values(state.edits ?? {}).some((edit) => edit.uncertain) ||
     !!state.creation?.unresolved.length ||
     (!!state.personal && state.personal.status !== "saved") ||
     Object.values(state.checks ?? {}).some((item) => item.status !== "saving");
-  const saveLabel = state.trash?.pending
+  const saveLabel = Object.values(state.restorations ?? {}).some(r => r.uncertain) ? "복원 결과 확인 필요" : state.trash?.pending
     ? "만료 기록 LMS 정리 대기"
     : Object.values(state.deletions ?? {}).some((item) => item.uncertain)
       ? "삭제 결과 확인 필요"
@@ -630,6 +634,7 @@ export function TodoPanel({
       {!!state.trash?.pending && (
         <p role="status">만료된 보관 기록의 LMS 정리 대기</p>
       )}
+      {Object.entries(state.restorations ?? {}).filter(([, r]) => r.message).map(([entity, r]) => <p className="notice" role="status" key={"restore:"+entity}>{r.message}{r.uncertain && entity !== "_storage" && restoreActions && <button disabled={r.saving} onClick={() => void restoreActions.recheck(entity)}>복원 결과 다시 확인</button>}</p>)}
       {Object.entries(state.deletions ?? {})
         .filter(([, value]) => value.message)
         .map(([key, value]) => (
@@ -704,6 +709,8 @@ export function TodoPanel({
             taskCheckState(detailRow, state).saving ||
             taskCheckState(detailRow, state).disabled
           }
+          restoreActions={tab === "trash" ? restoreActions : undefined}
+          restoreState={state.restorations?.[detailRow.key.slice(8)]}
           deleteState={state.deletions?.[detailRow.key.slice(8)]}
           {...(deleteActions && tab !== "trash" ? { deleteActions } : {})}
           editCache={editDrafts[detailRow.key]}
@@ -734,6 +741,7 @@ export async function createPanel(
   createActions?: CreateActions,
   editActions?: EditActions,
   deleteActions?: DeleteActions,
+  restoreActions?: RestoreActions,
 ) {
   const ui = await createShadowRootUi(ctx, {
     name: "ssu-lms-todo",
@@ -763,6 +771,7 @@ export async function createPanel(
           {...(createActions ? { createActions } : {})}
           {...(editActions ? { editActions } : {})}
           {...(deleteActions ? { deleteActions } : {})}
+          {...(restoreActions ? { restoreActions } : {})}
         />,
       ),
   };

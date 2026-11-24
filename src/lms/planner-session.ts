@@ -39,12 +39,13 @@ export function startPlannerSession(user: CurrentUser, signal: AbortSignal, publ
   void refresh(false);
   return {
     refresh,
+    getNote: (id: string) => notes.get(id),
     acquire(id: string) { if (signal.aborted || saving.has(id)) throw new LmsRequestError('INVALID_RESPONSE'); saving.add(id); cancelRead(); },
     release(id: string) { saving.delete(id); },
-    removeContent(id: string) { if (!signal.aborted) { notes.delete(id); emit(); } },
+    removeContent(id: string) { if (!signal.aborted) { cancelRead(); notes.delete(id); emit(); } },
     updateContent(note: Omit<PlannerNote, 'markedComplete' | 'override'>) { if (!signal.aborted) { const old = notes.get(note.id); notes.set(note.id, { ...note, markedComplete: old?.markedComplete ?? null, override: old?.override ?? null }); emit(); } },
     setCreating(value: boolean) { creating = value; if (value) cancelRead(); },
-    accept(note: PlannerNote) { if (!signal.aborted && !notes.has(note.id)) { notes.set(note.id, note); emit(); } },
+    accept(note: PlannerNote, replace = false) { if (!signal.aborted && (replace || !notes.has(note.id))) { cancelRead(); notes.set(note.id, note); emit(); } },
     async set(id: string, checked: boolean): Promise<CheckResult> {
       const note = notes.get(id);
       if (signal.aborted || !note || saving.has(id)) throw new LmsRequestError('INVALID_RESPONSE');

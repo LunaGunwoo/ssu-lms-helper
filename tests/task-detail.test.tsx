@@ -651,3 +651,15 @@ it("shows trash without completion or edit actions", async () => {
   expect(container.querySelector('[aria-label="개인 할 일 삭제"]')).toBeNull();
   expect(remove).not.toHaveBeenCalled();
 });
+
+it("restores a dated archived note from its footer without enabling check/edit/delete", async () => {
+  const restore = vi.fn(), actions = {restore,recheck:vi.fn(),connect:vi.fn(),retry:vi.fn()};
+  const latest:PanelState = {...state,trash:{status:"confirmed",pending:0,items:[{id:"9",entityId:"planner:9",userId:"42",title:"Restore fixture",details:"Memo",courseId:null,markedComplete:false,due:{kind:"known",at:"2026-11-20T00:00:31Z"},deletedAt:new Date().toISOString(),expiresAt:new Date(Date.now()+86400000).toISOString()}]}};
+  await act(async()=>root.render(<TodoPanel state={latest} refresh={()=>{}} restoreActions={actions}/>));
+  await click(container.querySelectorAll('[role="tab"]')[2]!);
+  await click(trigger("Restore fixture"));
+  const button = container.querySelector<HTMLButtonElement>('.task-detail-footer button')!;
+  expect(button.textContent).toBe("복원");expect(button.disabled).toBe(false);
+  await click(button);expect(restore).toHaveBeenCalledWith("planner:9");
+  expect(container.querySelector('[role="tabpanel"] input')).toBeNull();
+});

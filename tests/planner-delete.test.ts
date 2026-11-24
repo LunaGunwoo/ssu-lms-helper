@@ -8,6 +8,7 @@ vi.mock("wxt/browser", () => ({ browser: { storage: { local: storage } } }));
 vi.mock("../src/lms/client", async (original) => ({
   ...(await original<typeof import("../src/lms/client")>()),
   getJsonPage: vi.fn(),
+  requestTrashCollection: vi.fn(async () => null),
   requestPlannerArchive: vi.fn(),
   requestPlannerDeletion: vi.fn(),
 }));
@@ -15,15 +16,17 @@ vi.mock("../src/lms/current-user", () => ({ getCurrentUser: vi.fn() }));
 vi.mock("../src/lms/planner", async (original) => ({
   ...(await original<typeof import("../src/lms/planner")>()),
   getPlannerNotes: vi.fn(),
+  readNoteCompletion: vi.fn(),
 }));
 import {
+  requestTrashCollection,
   getJsonPage,
   requestPlannerArchive,
   requestPlannerDeletion,
   LmsRequestError,
 } from "../src/lms/client";
 import { getCurrentUser } from "../src/lms/current-user";
-import { getPlannerNotes } from "../src/lms/planner";
+import { getPlannerNotes, readNoteCompletion } from "../src/lms/planner";
 import { startPlannerDeletion } from "../src/lms/planner-delete";
 import type { EditState } from "../src/lms/planner-edit";
 const user = { id: "42", loginId: "fixture" };
@@ -54,6 +57,7 @@ const start = () =>
   );
 beforeEach(() => {
   vi.resetAllMocks();
+  vi.mocked(requestTrashCollection).mockResolvedValue(null);
   controller = new AbortController();
   records = {};
   states = {};
@@ -88,6 +92,7 @@ beforeEach(() => {
     invalidItems: 0,
     invalidOverrides: 0,
   });
+  vi.mocked(readNoteCompletion).mockImplementation(async (user,id,signal) => {const result = await getPlannerNotes(user,signal); const item = result.items.find(n=>n.id===id); if (!item || item.markedComplete === null) throw new Error("missing"); return {...item,markedComplete:item.markedComplete};});
   vi.mocked(requestPlannerArchive).mockImplementation(
     async (_key, _area, method, _signal, data) =>
       method === "GET" ? null : { data },
@@ -219,4 +224,13 @@ it("ignores responses after account context exits", async () => {
   expect(await start().remove("1")).toBe(false);
   expect(owner.removeContent).not.toHaveBeenCalled();
   expect(Object.keys(records)).toHaveLength(1);
+});
+
+it("archives a restored note under its original stable entity on re-deletion", async () => {
+  const binding = {schemaVersion:1,mutationId:"00000000-0000-4000-8000-000000000001",updatedAt:new Date().toISOString(),value:{entityId:"planner:9",plannerNoteId:"1",previousPlannerNoteId:"9",archiveMutationId:"00000000-0000-4000-8000-000000000002",stage:"active"}};
+  vi.mocked(requestTrashCollection).mockResolvedValue({data:{["cGxhbm5lcjo5"]:{binding}}});
+  expect(await start().remove("1")).toBe(true);
+  const archive = vi.mocked(requestPlannerArchive).mock.calls.find(c => c[1] === "archives" && c[2] === "PUT")!;
+  expect(archive[0]).toBe("cGxhbm5lcjo5");
+  expect(archive[4]).toMatchObject({value:{entityId:"planner:9",id:"1"}});
 });

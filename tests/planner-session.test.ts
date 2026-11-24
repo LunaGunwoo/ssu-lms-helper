@@ -66,3 +66,12 @@ it.each(['saved', 'opposite', 'unknown', 'account'] as const)('reconciles a fail
   if (scenario === 'unknown') expect(publish.mock.calls.at(-1)![0].items[0].markedComplete).toBeNull();
   if (scenario === 'account') expect(controller.signal.aborted).toBe(true);
 });
+
+it('does not let an old list overwrite an accepted restore', async()=>{
+  const publish=vi.fn();let deliver: (()=>void)|undefined;
+  vi.mocked(reportPlannerNotes).mockImplementationOnce((_user,_signal,send)=>new Promise(resolve=>{deliver=()=>{send?.({status:'confirmed',items:[],checkedAt:Date.now()});resolve(true);};}));
+  const session=startPlannerSession(user,controller.signal,publish);
+  session.accept(note('3'),true);deliver!();await vi.advanceTimersByTimeAsync(0);
+  expect(publish.mock.calls.at(-1)![0].items.map((n:PlannerNote)=>n.id)).toEqual(['3']);
+  expect(reportPlannerNotes).toHaveBeenCalledOnce();
+});

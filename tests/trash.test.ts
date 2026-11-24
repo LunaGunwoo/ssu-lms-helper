@@ -67,6 +67,7 @@ beforeEach(() => {
         lifecycle = data as Record<string, unknown>;
         return { data };
       }
+      if (area === "binding") return null;
       return area === "archives"
         ? archive === null
           ? null
@@ -228,4 +229,28 @@ it("preserves pinned deadlines and sorts longest retention first", async () => {
   expect(latest.items.map((i) => i.title)).toEqual(["Newer", "Older"]);
   expect(latest.items[0]?.deletedAt).toBe(newer.deletedAt);
   expect(deleteExpiredArchive).not.toHaveBeenCalled();
+});
+
+it("keeps an unresolved restore past expiry without purging its archive", async () => {
+  const restoreId="00000000-0000-4000-8000-000000000099";
+  lifecycle={...lifecycle,value:"restoring",mutationId:restoreId};
+  const binding={schemaVersion:1,mutationId:restoreId,updatedAt:new Date().toISOString(),value:{entityId:"planner:1",plannerNoteId:null,previousPlannerNoteId:"1",archiveMutationId:mutationId,stage:"restoring"}};
+  vi.mocked(requestTrashCollection).mockImplementation(async area=>({data:area==="archives"?{[key]:archive}:{[key]:{lifecycle,binding}}}));
+  await run();expect(latest.items).toHaveLength(1);expect(latest.items[0]?.restoring).toBe(true);expect(deleteExpiredArchive).not.toHaveBeenCalled();
+});
+
+it("applies confirmed mutations without HTTP and discards a stale refresh", async () => {
+  lifecycle.updatedAt="2026-11-15T00:00:00Z";
+  const {api}=await run();
+  let release!:()=>void;const gate=new Promise<void>(resolve=>{release=resolve;});
+  vi.mocked(requestTrashCollection).mockImplementation(async area=>{await gate;return {data:area==="archives"?{[key]:snapshot}:{[key]:{lifecycle}}};});
+  const reading=api.refresh();
+  api.removeRestored("planner:1");
+  expect(latest.items).toEqual([]);
+  release();await reading;
+  expect(latest.items).toEqual([]);
+  const count=vi.mocked(requestTrashCollection).mock.calls.length;
+  api.acceptDeleted(snapshot,lifecycle);
+  expect(latest.items.map(i=>i.id)).toEqual(["1"]);
+  expect(vi.mocked(requestTrashCollection)).toHaveBeenCalledTimes(count);
 });

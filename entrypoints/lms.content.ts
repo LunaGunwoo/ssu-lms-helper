@@ -1,3 +1,4 @@
+import { startPlannerRestore, type RestoreActions } from '../src/lms/planner-restore';
 import { startTrash } from "../src/lms/trash";
 import {
   startPlannerDeletion,
@@ -66,6 +67,8 @@ export default defineContentScript({
     let planner: ReturnType<typeof startPlannerSession> | undefined;
     let editing: ReturnType<typeof startPlannerEditing> | undefined;
     let deleting: ReturnType<typeof startPlannerDeletion> | undefined;
+    let restoring: ReturnType<typeof startPlannerRestore> | undefined;
+    const restoreActions: RestoreActions = {restore: async e => {await restoring?.restore(e);}, recheck: async e => {await restoring?.recheck(e);}, connect: async (e,id) => {await restoring?.connect(e,id);}, retry: async e => {await restoring?.retry(e);}};
     let trash: ReturnType<typeof startTrash> | undefined;
     const deleteActions: DeleteActions = {
       async remove(id) {
@@ -76,12 +79,10 @@ export default defineContentScript({
         )
           return false;
         const result = await deleting.remove(id);
-        void trash?.refresh();
         return result;
       },
       async recheck(id) {
         const result = deleting ? await deleting.recheck(id) : false;
-        void trash?.refresh();
         return result;
       },
     };
@@ -146,6 +147,8 @@ export default defineContentScript({
     const courseNames = new Map<string, string>();
     const courseModes = new Map<string, boolean | undefined>();
     const clearPlanner = () => {
+      restoring = undefined;
+      delete state.restorations;
       trash = undefined;
       delete state.trash;
       deleting = undefined;
@@ -572,6 +575,7 @@ export default defineContentScript({
             },
             failAll,
           );
+          restoring = startPlannerRestore(user, signal, restorations => {if (!signal.aborted) {state = {...state, restorations}; trash?.setRestoring(Object.entries(restorations).filter(([,r])=>r.saving || r.uncertain).map(([e])=>e)); paint();}}, note => ownerPlanner.accept(note, true), entity => {if (entity) trash?.removeRestored(entity);}, failAll);
           deleting = startPlannerDeletion(
             user,
             signal,
@@ -583,6 +587,7 @@ export default defineContentScript({
             },
             ownerPlanner,
             failAll,
+            (a,l) => trash?.acceptDeleted(a,l),
           );
           editing = startPlannerEditing(
             user,
@@ -672,6 +677,7 @@ export default defineContentScript({
               createActions,
               editActions,
               deleteActions,
+              restoreActions,
             ));
             if (
               generation !== mountGeneration ||

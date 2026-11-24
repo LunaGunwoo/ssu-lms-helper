@@ -1,3 +1,4 @@
+import type { RestoreState } from '../lms/planner-restore';
 import type { TrashReport } from "../lms/trash";
 import type { EditState } from "../lms/planner-edit";
 import type { CreationState } from "../lms/planner-create";
@@ -12,6 +13,7 @@ import { taskCheckState, type CheckOperations } from "./task-checks";
 export type TaskRow = {
   key: string;
   expiresAt?: string;
+  restoring?: boolean;
   courseId?: string;
   termId?: string;
   courseName: string;
@@ -52,6 +54,7 @@ export type Section = {
 };
 export type PanelState = {
   trash?: TrashReport;
+  restorations?: Record<string, RestoreState>;
   deletions?: Record<string, EditState>;
   edits?: Record<string, EditState>;
   creation?: CreationState;

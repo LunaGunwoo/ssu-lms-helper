@@ -1,3 +1,4 @@
+import type { RestoreActions, RestoreState } from '../lms/planner-restore';
 import type { DeleteActions } from "../lms/planner-delete";
 import { PlannerEditor, type EditDraft } from "./planner-editor";
 import type { EditActions, EditState } from "../lms/planner-edit";
@@ -31,11 +32,14 @@ export function TaskDetailPopover({
   editCache,
   updateEdit,
   deleteActions,
+  restoreActions, restoreState,
   deleteState,
   mutationBusy = false,
   courses = [],
 }: {
   deleteActions?: DeleteActions;
+  restoreActions?: RestoreActions | undefined;
+  restoreState?: RestoreState | undefined;
   deleteState?: EditState | undefined;
   mutationBusy?: boolean;
   row: TaskRow;
@@ -141,6 +145,7 @@ export function TaskDetailPopover({
         )
       }
       close={close}
+      footerAction={restoreActions ? <button className="planner-submit" disabled={row.restoring || restoreState?.saving || restoreState?.uncertain || row.due.kind !== "known"} onClick={() => void restoreActions.restore(row.key.slice(8))}>{restoreState?.saving ? "복원 중" : "복원"}</button> : undefined}
       headerAction={
         row.type === "개인" ? (
           <>
@@ -212,6 +217,11 @@ export function TaskDetailPopover({
         </div>
       ) : (
         <div className="task-detail-content">
+          {restoreActions && row.restoring && !restoreState && <p role="status">다른 화면에서 복원 중이거나 결과 확인이 필요합니다. 복원을 시작한 화면에서 확인해 주세요.</p>}
+          {restoreActions && restoreState?.uncertain && (
+            <RestoreRecovery entity={row.key.slice(8)} state={restoreState} actions={restoreActions} />
+          )}
+          {restoreActions && row.due.kind !== "known" && <p role="status">날짜 없는 할 일의 복원은 아직 지원하지 않습니다.</p>}
           <p className="task-detail-date">
             {row.type === "개인" ? "예정 일시" : "마감"}: {dateText}
             {date.kind === "known" ? " (한국 시간)" : ""}
@@ -274,5 +284,38 @@ export function TaskDetailPopover({
         </div>
       )}
     </TaskPopover>
+  );
+}
+
+function RestoreRecovery({ entity, state, actions }: {
+  entity: string;
+  state: RestoreState;
+  actions: RestoreActions;
+}) {
+  return (
+    <div role="status">
+      <p>{state.message}</p>
+      <button disabled={state.saving} onClick={() => void actions.recheck(entity)}>
+        복원 결과 다시 확인
+      </button>
+      {state.candidates?.map(note => (
+        <p key={note.id}>
+          <button disabled={state.saving} onClick={() => void actions.connect(entity, note.id)}>
+            {note.title} · {note.due.kind === "known" ? formatTime(note.due.at) : "날짜 없음"}
+            {" · "}{note.courseId ? `과목 ${note.courseId}` : "공통"}
+            {" · "}{note.markedComplete ? "완료" : "미완료"}
+          </button>
+        </p>
+      ))}
+      {state.reviewed && (
+        <button disabled={state.saving} onClick={() => {
+          if (window.confirm("이미 복원된 항목이 없는지 확인했습니까? 새로 복원하면 중복될 수 있습니다.")) {
+            void actions.retry(entity);
+          }
+        }}>
+          해당 항목 없음 · 새로 복원
+        </button>
+      )}
+    </div>
   );
 }

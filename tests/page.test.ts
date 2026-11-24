@@ -1,5 +1,6 @@
+vi.mock('../src/lms/planner-restore', () => ({startPlannerRestore: vi.fn(() => ({restore:vi.fn(), recheck:vi.fn(), connect:vi.fn(), retry:vi.fn()}))}));
 vi.mock("../src/lms/trash", () => ({
-  startTrash: vi.fn(() => ({ refresh: vi.fn() })),
+  startTrash: vi.fn(() => ({ refresh: vi.fn(), setRestoring:vi.fn(),removeRestored:vi.fn(),acceptDeleted:vi.fn() })),
 }));
 import { createPanel } from "../src/ui/panel";
 vi.mock("../src/lms/planner-delete", () => ({

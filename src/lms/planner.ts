@@ -19,7 +19,7 @@ export const noteSchema = z.object({
 }));
 const ownerSchema = z.object({ user_id: lmsIdSchema });
 const typeSchema = z.object({ plannable_type: z.string() });
-const overrideSchema = z.object({
+export const overrideSchema = z.object({
   id: lmsIdSchema, user_id: lmsIdSchema, plannable_id: lmsIdSchema,
   marked_complete: z.boolean(), dismissed: z.boolean(), workflow_state: z.literal('active'),
   deleted_at: z.null().optional(),
@@ -32,7 +32,7 @@ export type PlannerNotesResult = {
   overrideError?: LmsRequestError['code'];
 };
 
-async function readPages(pathname: string, signal: AbortSignal): Promise<unknown[]> {
+export async function readPages(pathname: string, signal: AbortSignal): Promise<unknown[]> {
   let url: string | null = `https://canvas.ssu.ac.kr${pathname}?per_page=100`;
   const visited = new Set<string>();
   const items: unknown[] = [];
@@ -174,4 +174,36 @@ export async function reportPlannerNotes(user: CurrentUser, signal: AbortSignal,
     if (!signal.aborted) onResult?.({ status: 'failed', items: [], checkedAt: Date.now(), fatal: true });
     return false;
   }
+}
+
+export async function readNoteBaseline(user: CurrentUser, signal: AbortSignal) {
+  const values = await readPages('/api/v1/planner_notes', signal);
+  return values.map(value => {
+    const note = noteSchema.parse(value);
+    if (note.userId !== user.id) throw new LmsRequestError('ACCOUNT_CHANGED');
+    return note;
+  }).filter(note => note.workflowState === 'active');
+}
+export async function readNoteCompletion(user: CurrentUser, id: string, signal: AbortSignal, overrideId?: string) {
+  let values: unknown[];
+  if (overrideId) {
+    try {
+      const raw = (await getJsonPage(`/api/v1/planner/overrides/${overrideId}`, signal)).data;
+      checkOwner(raw, user);
+      const state = z.object({workflow_state:z.string(),deleted_at:z.unknown().optional()}).parse(raw);
+      values = state.workflow_state === 'deleted' || state.deleted_at != null ? await readPages('/api/v1/planner/overrides', signal) : [raw];
+    }
+    catch (error) { if (!(error instanceof LmsRequestError && error.status === 404)) throw error; values = await readPages('/api/v1/planner/overrides', signal); }
+  } else values = await readPages('/api/v1/planner/overrides', signal);
+  const matches = [];
+  for (const value of values) {
+    checkOwner(value, user);
+    const type = typeSchema.parse(value);
+    if (type.plannable_type.replaceAll('_','').toLowerCase() !== 'plannernote') continue;
+    const item = overrideSchema.parse(value);
+    if (item.plannable_id === id) matches.push(item);
+  }
+  if (matches.length > 1 || overrideId && !matches.length) throw new LmsRequestError('INVALID_RESPONSE');
+  const item = matches[0];
+  return {markedComplete:item?.marked_complete ?? false, override:item ? {id:item.id,dismissed:item.dismissed} : null};
 }

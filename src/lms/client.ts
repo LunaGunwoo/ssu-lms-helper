@@ -137,19 +137,19 @@ export async function requestPlannerDeletion(
 
 export async function requestPlannerArchive(
   key: string,
-  area: "archives" | "lifecycle",
+  area: "archives" | "lifecycle" | "binding" | "manual",
   method: "GET" | "PUT",
   signal: AbortSignal,
   data?: unknown,
 ): Promise<unknown> {
   if (
     !/^[A-Za-z0-9_-]{1,2000}$/.test(key) ||
-    !["archives", "lifecycle"].includes(area) ||
+    !["archives", "lifecycle", "binding", "manual"].includes(area) ||
     !["GET", "PUT"].includes(method)
   )
     throw new LmsRequestError("INVALID_RESPONSE");
   return requestCustomJson(
-    `/api/v1/users/self/custom_data/ssu_lms_todo/v1/${area === "archives" ? "archives/" + key : "manual/" + key + "/lifecycle"}?ns=app.ssu-lms-todo`,
+    `/api/v1/users/self/custom_data/ssu_lms_todo/v1/${area === "archives" ? "archives/" + key : "manual/" + key + (area === "manual" ? "" : "/" + area)}?ns=app.ssu-lms-todo`,
     method,
     signal,
     data,
@@ -203,6 +203,8 @@ export async function requestPlannerNote(
     details: string;
     todoDate: string;
     courseId: string | null;
+    linkedObjectType?: string;
+    linkedObjectId?: string;
   },
   signal: AbortSignal,
 ): Promise<unknown> {
@@ -210,6 +212,7 @@ export async function requestPlannerNote(
     title: input.title,
     details: input.details,
     todo_date: input.todoDate,
+    ...(input.linkedObjectType && input.linkedObjectId ? {linked_object_type: input.linkedObjectType, linked_object_id: input.linkedObjectId} : {}),
     ...(input.courseId ? { course_id: input.courseId } : {}),
   };
   return (
