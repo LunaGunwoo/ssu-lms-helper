@@ -29,7 +29,7 @@ it('lazily shares the clicked course lookup and verifies the user even on cache 
   await anotherScope(source, '90');
   expect(getVideos).toHaveBeenCalledTimes(2);
 });
-it.each(['missing', 'ambiguous', 'course', 'id', 'failure'] as const)('rejects an unconfirmed mapping and allows an explicit retry: %s', async scenario => {
+it.each(['missing', 'ambiguous', 'course', 'id', 'failure'] as const)('retains successful module data after a mapping failure: %s', async scenario => {
     const first = result(scenario === 'ambiguous' ? ['1001', '1002'] : scenario === 'missing' ? [] : ['1001']);
     if (scenario === 'course') first.items[0]!.courseId = '2';
     if (scenario === 'id') first.items[0]!.id = '102';
@@ -38,8 +38,13 @@ it.each(['missing', 'ambiguous', 'course', 'id', 'failure'] as const)('rejects a
     const resolve = createVideoResolver(user, controller.signal);
     await expect(resolve(source, '90')).rejects.toBeInstanceOf(LmsRequestError);
     expect(getCurrentUser).toHaveBeenCalledOnce();
-    expect(await resolve(source, '90')).toMatchObject({ moduleItemId: '1001' });
-    expect(getVideos).toHaveBeenCalledTimes(2);
+    if (scenario === 'failure') {
+      expect(await resolve(source, '90')).toMatchObject({ moduleItemId: '1001' });
+      expect(getVideos).toHaveBeenCalledTimes(2);
+    } else {
+      await expect(resolve(source, '90')).rejects.toBeInstanceOf(LmsRequestError);
+      expect(getVideos).toHaveBeenCalledOnce();
+    }
 });
 it('isolates module access errors when the profile is still valid, but rejects account changes and profile failures', async () => {
   const resolve = createVideoResolver(user, controller.signal);

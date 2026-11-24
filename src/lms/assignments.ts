@@ -5,6 +5,7 @@ import { canvasPageUrl, getJsonPage, lmsIdSchema, LmsRequestError, nextCanvasPag
 import { getCurrentUser, type CurrentUser } from './current-user';
 import { getRestrictedCourseIds, type Course } from './courses';
 import { booleanSchema, dateSchema } from './values';
+import { readAcademic, readAssignmentBatch, consumeAssignmentValidation } from './shared-read';
 
 const workflowSchema = z.enum(['unsubmitted', 'submitted', 'pending_review', 'graded', 'unknown']).catch('unknown');
 const submissionTypeSchema = z.enum([
@@ -78,6 +79,10 @@ export type AssignmentResult = {
   hiddenItems: number;
   unknownItems: number;
 };
+const unlocks = new Map<string, Map<string,number>>();
+export function dueAssignmentCourses(user: CurrentUser, now = Date.now()) {
+  return new Set([...(unlocks.get(JSON.stringify(user)) ?? [])].filter(([,at])=>at<=now).map(([id])=>id));
+}
 
 export function getAssignmentState(assignment: Assignment): AssignmentState {
   const submission = assignment.submission;
@@ -175,7 +180,7 @@ export async function reportAssignments(courses: readonly Course[], user: Curren
     let restricted = new Set<string>();
     if (courses.length) {
       try {
-        restricted = await getRestrictedCourseIds(controller.signal);
+        restricted = new Set(await readAcademic<string[]>({kind:'restricted'}, controller.signal, async () => [...await getRestrictedCourseIds(controller.signal)]));
       } catch (error) {
         if (!controller.signal.aborted) {
           summary.accessCheck = 'UNAVAILABLE';
@@ -183,6 +188,10 @@ export async function reportAssignments(courses: readonly Course[], user: Curren
         }
       }
     }
+    const eligible = courses.filter(course => !restricted.has(course.id));
+    const shared = readAssignmentBatch(eligible, controller.signal);
+    const sharedResults = shared ? await shared : undefined;
+    const byCourse = new Map(eligible.map((course,index) => [course.id,sharedResults?.[index]]));
     await Promise.all(Array.from({ length: Math.min(3, courses.length) }, async () => {
       while (!controller.signal.aborted) {
         const course = courses[cursor++];
@@ -192,7 +201,9 @@ export async function reportAssignments(courses: readonly Course[], user: Curren
           continue;
         }
         try {
-          const result = await getAssignments(course.id, controller.signal);
+          const outcome = byCourse.get(course.id);
+          if (outcome?.error) throw new LmsRequestError(outcome.error as LmsRequestError['code'], outcome.status);
+          const result = outcome ? outcome.value as AssignmentResult : await getAssignments(course.id, controller.signal);
           if (controller.signal.aborted) return;
           summary.succeededCourses++;
           summary.count += result.items.length;
@@ -217,7 +228,7 @@ export async function reportAssignments(courses: readonly Course[], user: Curren
       onResult?.({ status: 'failed', items: [], checkedAt: Date.now(), fatal: true });
       return null;
     }
-    const current = await getCurrentUser(controller.signal);
+    const current = consumeAssignmentValidation(controller.signal) ? user : await getCurrentUser(controller.signal);
     if (signal.aborted) return null;
     if (current.id !== user.id || current.loginId !== user.loginId) {
       logger.warn('ASSIGNMENTS', 'ACCOUNT_CHANGED');
@@ -225,6 +236,13 @@ export async function reportAssignments(courses: readonly Course[], user: Curren
       return null;
     }
     const now = Date.now();
+    const upcoming = new Map<string,number>();
+    for(const [courseId, records] of itemsByCourse) for(const item of records) {
+      if(item.unlock.kind !== 'known' || ['submitted','excused'].includes(getAssignmentState(item))) continue;
+      const at = Date.parse(item.unlock.at);
+      if(at>now) upcoming.set(courseId,Math.min(upcoming.get(courseId) ?? Infinity,at));
+    }
+    unlocks.set(JSON.stringify(user),upcoming);
     let nextUnlockAt: number | null = null;
     const items = courses.flatMap(course => (itemsByCourse.get(course.id) ?? []).map(item => ({
       courseName: course.name, ...item, officialState: getAssignmentState(item),
@@ -236,7 +254,8 @@ export async function reportAssignments(courses: readonly Course[], user: Curren
       return false;
     }).filter(item => item.lockedForUser !== true);
     summary.displayedCount = items.length;
-    onResult?.({ items, checkedAt: now, status: summary.failedCourses && !summary.succeededCourses ? 'failed' : summary.failedCourses || summary.invalidItems || summary.restrictedCourses || summary.accessCheck === 'UNAVAILABLE' ? 'partial' : 'confirmed' });
+    const checkedAt=Math.min(now,...(sharedResults??[]).flatMap(result=>result.checkedAt===undefined?[]:[result.checkedAt]));
+    onResult?.({ items, checkedAt, status: summary.failedCourses && !summary.succeededCourses ? 'failed' : summary.failedCourses || summary.invalidItems || summary.restrictedCourses || summary.accessCheck === 'UNAVAILABLE' ? 'partial' : 'confirmed' });
     if (summary.failedCourses || summary.invalidItems) {
       logger.warn('ASSIGNMENTS', summary.succeededCourses ? 'PARTIAL' : 'FAILED', summary);
     } else {

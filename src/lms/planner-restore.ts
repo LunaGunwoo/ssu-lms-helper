@@ -1,3 +1,4 @@
+import {readPlannerJournal} from './planner-journal';
 import { z } from 'zod';
 import { browser } from 'wxt/browser';
 import { accountKey, sourceKey } from '../personal/model';
@@ -156,7 +157,7 @@ export function startPlannerRestore(user: CurrentUser, signal: AbortSignal, publ
     const initialized = (async () => {
         try {
             account = await accountKey(user.id);
-            for (const [name, value] of Object.entries(await browser.storage.local.get(null)))
+            for (const [name, value] of Object.entries(await readPlannerJournal(signal)))
                 if (name.startsWith(`plannerRestore:${account}:`)) {
                     const r = journalSchema.parse(value);
                     if (r.account !== account || name !== key(r.entityId) || r.archive.value.userId !== user.id || r.entityId !== r.archive.value.entityId)

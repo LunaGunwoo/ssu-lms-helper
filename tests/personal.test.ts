@@ -1,4 +1,4 @@
-import { IDBFactory } from 'fake-indexeddb';
+import { IDBFactory, IDBKeyRange } from 'fake-indexeddb';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { PersonalWorker } from '../src/personal/worker';
 import { openPersonalDb, PersonalRepository } from '../src/personal/repository';
@@ -7,7 +7,7 @@ import { personalRows } from '../src/ui/model';
 const user = { id: '42', loginId: 'fixture' };
 const snapshot = { key: 'assignment:1:2', courseId: '1', termId: '10', courseName: 'Fixture course', title: 'Fixture task', type: '과제' as const, due: { kind: 'none' as const } };
 const record = (value: 'none' | 'handled' = 'handled'): PersonalRecord => ({ schemaVersion: 1, value, mutationId: crypto.randomUUID(), updatedAt: new Date().toISOString(), snapshot });
-beforeEach(() => { vi.stubGlobal('indexedDB', new IDBFactory()); });
+beforeEach(() => { vi.stubGlobal('indexedDB', new IDBFactory()); vi.stubGlobal('IDBKeyRange',IDBKeyRange); });
 function deferred<T>() { let resolve!: (value: T) => void; const promise = new Promise<T>(done => { resolve = done; }); return { promise, resolve }; }
 async function promptly<T>(promise: Promise<T>) {
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -71,7 +71,7 @@ it('does not merge an old successful PUT over a newer local restore or acknowled
   const latest = record('none');
   try { await promptly(worker.handle({ type: 'PERSONAL_SET', user, record: latest }, remote)); }
   finally { gate.resolve(); }
-  expect(await syncing).toMatchObject({ pending: 1, records: [latest] });
+  expect(await syncing).toMatchObject({ pending: 0, records: [latest] });
   expect(await worker.handle({ type: 'PERSONAL_SYNC', user }, remote)).toMatchObject({ status: 'saved', pending: 0, records: [latest] });
   expect(server).toEqual([latest]);
 });
@@ -137,4 +137,33 @@ it('preserves handled snapshots missing from the source and never resurrects the
   expect(personalRows({ ...state, personal: { ...state.personal, records: [{ ...r, value: 'none' }] } })).toEqual({ todo: [], handled: [] });
   expect(personalRows({ ...state, termIds: ['20'] }).handled).toEqual([]);
   expect(personalRecordSchema.safeParse({ ...r, snapshot: { ...snapshot, key: 'assignment:9:2' } }).success).toBe(false);
+});
+
+it('merges three simultaneous empty sync requests into one remote read', async()=>{
+  const worker=new PersonalWorker(), entered=deferred<void>(), gate=deferred<PersonalRecord[]>();
+  const remote=vi.fn(async()=>{entered.resolve();return gate.promise;});
+  const first=worker.handle({type:'PERSONAL_SYNC',user},remote);
+  await entered.promise;
+  const second=worker.handle({type:'PERSONAL_SYNC',user},remote);
+  const third=worker.handle({type:'PERSONAL_SYNC',user},remote);
+  await new Promise(resolve=>setTimeout(resolve,10));gate.resolve([]);
+  await Promise.all([first,second,third]);expect(remote).toHaveBeenCalledOnce();
+});
+it('does not share a failed old login context with a new login context',async()=>{
+  const worker=new PersonalWorker(), entered=deferred<void>(), gate=deferred<void>();
+  const old=worker.handle({type:'PERSONAL_SYNC',user},async()=>{entered.resolve();await gate.promise;throw new Error('ACCOUNT_CHANGED');});
+  await entered.promise;
+  const remote=vi.fn(async()=>[]);
+  const fresh=worker.handle({type:'PERSONAL_SYNC',user:{...user,loginId:'other'}},remote);
+  gate.resolve();expect((await old).status).toBe('auth');expect((await fresh).status).toBe('saved');expect(remote).toHaveBeenCalledOnce();
+});
+
+it('keeps write retry waiting editable and distinguishes subsequent read failures',async()=>{
+ const worker=new PersonalWorker(), item=record();
+ await worker.handle({type:'PERSONAL_SET',user,record:item},async()=>[]);
+ const failed=await worker.handle({type:'PERSONAL_SYNC',user},async(_u,r)=>{if(r)throw new Error('offline');return [];});
+ expect(failed.failureKind).toBe('write');expect(failed.retryAt).toBeGreaterThan(Date.now());
+ const readFail=await worker.handle({type:'PERSONAL_SYNC',user},async()=>{throw new Error('offline');});expect(readFail.failureKind).toBe('read');
+ const remote=vi.fn(async()=>[]);const waiting=await worker.handle({type:'PERSONAL_SYNC',user},remote);
+ expect(remote).toHaveBeenCalledOnce();expect(waiting.itemStates?.[0]?.status).toBe('failed');
 });

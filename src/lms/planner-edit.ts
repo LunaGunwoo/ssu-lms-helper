@@ -1,3 +1,4 @@
+import {readPlannerJournal} from './planner-journal';
 import { z } from 'zod';
 import { browser } from 'wxt/browser';
 import { accountKey } from '../personal/model';
@@ -64,7 +65,7 @@ export function startPlannerEditing(user: CurrentUser, signal: AbortSignal, publ
   const initialized = (async () => {
     try {
       account = await accountKey(user.id);
-      const values = await browser.storage.local.get(null);
+      const values = await readPlannerJournal(signal);
       for (const [name, value] of Object.entries(values)) if (name.startsWith(`plannerEdit:${account}:`)) {
         const record = journalSchema.parse(value);
         if (record.account !== account || name !== key(record.requestId)) throw new Error('INVALID_JOURNAL');
@@ -87,7 +88,7 @@ export function startPlannerEditing(user: CurrentUser, signal: AbortSignal, publ
       try {
         const latest = await read(base.id, signal);
         if (patch.courseId !== undefined && latest.courseLocked) throw new LmsRequestError('INVALID_RESPONSE');
-        validate(); await verify(signal);
+        validate();
         await browser.storage.local.set({ [key(record.requestId)]: record }); pending.set(record.requestId, record);
         signal.throwIfAborted(); validate(); sent = true;
         const result = parse(await patchPlannerNote(base.id, patch, signal), base.id);

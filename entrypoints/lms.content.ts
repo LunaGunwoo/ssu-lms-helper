@@ -1,3 +1,4 @@
+import {preparePlannerJournal} from '../src/lms/planner-journal';
 import { startPlannerRestore, type RestoreActions } from '../src/lms/planner-restore';
 import { startTrash } from "../src/lms/trash";
 import {
@@ -32,7 +33,8 @@ import { LmsRequestError } from "../src/lms/client";
 import { readTermSelection } from "../src/term-selection";
 import { reportTermScope, type TermScope } from "../src/lms/terms";
 import { reportCourses } from "../src/lms/courses";
-import { getAssignmentDetail, reportAssignments } from "../src/lms/assignments";
+import { getAssignmentDetail, reportAssignments, dueAssignmentCourses } from "../src/lms/assignments";
+import { createAcademicReader, setAcademicReader } from '../src/lms/shared-read';
 import { reportPendingVideos } from "../src/lms/pending-videos";
 import {
   learningListLink,
@@ -163,14 +165,17 @@ export default defineContentScript({
       courseModes.clear();
       state = { ...state, planner: emptySection() };
     };
-    const paint = () =>
+    let videoLinks:PanelState['videoLinks'];
+    let videoLinksKey='';
+    const paint = () => {
+      const tools=readVideoTools(document);
+      const key=JSON.stringify([[...courseModes],tools]);
+      if(key!==videoLinksKey){videoLinksKey=key;videoLinks={courses:new Map(courseModes),...tools};}
       panel?.update({
         ...state,
-        videoLinks: {
-          courses: new Map(courseModes),
-          ...readVideoTools(document),
-        },
+        videoLinks:videoLinks!,
       });
+    };
     const reset = (message: string, busy = false) => {
       state = {
         ...state,
@@ -362,6 +367,7 @@ export default defineContentScript({
       () => {
         stopCollection();
         session?.abort();
+        setAcademicReader(undefined);
         clearPersonal();
         checks.clear();
         panel?.remove();
@@ -414,6 +420,7 @@ export default defineContentScript({
       };
       const collect = async () => {
         if (automatic) {
+          setAcademicReader(createAcademicReader(user,{kind:'unlock',demand:crypto.randomUUID()},dueAssignmentCourses(user)));
           if (!isCurrentScope()) return;
           const current = await getCurrentUser(signal);
           if (!isCurrentScope()) return;
@@ -451,8 +458,10 @@ export default defineContentScript({
             };
           paint();
         }
+        const courseTerms = new Map(courses.map(course=>[course.id,course.termId]));
+        let pendingVideos = Promise.resolve(true);
         if (!automatic) {
-          const canContinue = await reportPendingVideos(
+          pendingVideos = reportPendingVideos(
             scope.ids,
             courses,
             user,
@@ -465,15 +474,12 @@ export default defineContentScript({
               }
               const section = videoSection(result);
               section.rows.forEach((row) => {
-                row.termId = courses.find(
-                  (c) => c.id === row.courseId,
-                )?.termId!;
+                row.termId = courseTerms.get(row.courseId ?? '')!;
               });
               state = { ...state, videos: section };
               paint();
             },
           );
-          if (!canContinue || signal.aborted) return;
         }
         const nextUnlockAt = await reportAssignments(
           courses,
@@ -487,12 +493,13 @@ export default defineContentScript({
             }
             const section = assignmentSection(result);
             section.rows.forEach((row) => {
-              row.termId = courses.find((c) => c.id === row.courseId)?.termId!;
+              row.termId = courseTerms.get(row.courseId ?? '')!;
             });
             state = { ...state, assignments: section };
             paint();
           },
         );
+        await pendingVideos;
         if (!isCurrentScope()) return;
         state = { ...state, busy: false, message: "" };
         paint();
@@ -520,6 +527,7 @@ export default defineContentScript({
         if (isCurrentScope()) failAll();
       });
     };
+    let refreshDemand: string | undefined;
     const startSession = () => {
       if (
         ctx.isInvalid ||
@@ -546,6 +554,8 @@ export default defineContentScript({
             return;
           }
           detailUser = user;
+          setAcademicReader(createAcademicReader(user, refreshDemand ? {kind:'manual',demand:refreshDemand} : {kind:'ttl'}));
+          refreshDemand = undefined;
           planner = startPlannerSession(user, signal, (result) => {
             if (signal.aborted || ctx.isInvalid || !isDashboard(document))
               return;
@@ -564,6 +574,7 @@ export default defineContentScript({
           });
           state.plannerAccount = user.id + ":" + user.loginId;
           const ownerPlanner = planner;
+          preparePlannerJournal(signal);
           trash = startTrash(
             user,
             signal,
@@ -666,7 +677,7 @@ export default defineContentScript({
                   !hasSavingChecks(state) &&
                   !state.creation?.saving
                 )
-                  startSession();
+                  { refreshDemand = crypto.randomUUID(); startSession(); }
               },
               (row, checked) => {
                 if (!ctx.isInvalid && session && !session.signal.aborted)

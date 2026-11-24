@@ -1,3 +1,4 @@
+import { visiblePoll } from './visible-poll';
 import { bindingSchema, withPlannerLock } from './planner-binding';
 import { z } from "zod";
 import { sourceKey } from "../personal/model";
@@ -121,7 +122,6 @@ export function startTrash(
   };
   const readArea = async (area: "archives" | "manual") => {
     const result = await requestTrashCollection(area, signal);
-    await verify();
     if (result === null) return {};
     if (
       new TextEncoder().encode(JSON.stringify(result)).length >
@@ -191,7 +191,7 @@ export function startTrash(
     if (signal.aborted || running) return;
     running = true;
     const version = revision;
-    lastRead = Date.now();
+    lastRead = Date.now(); poll.started();
     clearTimeout(expiryTimer);
     try {
       await verify();
@@ -203,6 +203,7 @@ export function startTrash(
       const items: TrashItem[] = [];
       let invalid = 0,
         pending = 0;
+      let didPurge = false;
       for (const [key, a] of Object.entries(archives)) {
         try {
           const entry = z
@@ -215,6 +216,7 @@ export function startTrash(
           const item = decode(key, a, entry.data.lifecycle, user, entry.data.binding);
           if (!item) continue;
           if (!item.restoring && Date.parse(item.expiresAt) <= Date.now()) {
+            didPurge = true;
             try {
               await purge(key);
             } catch (error) {
@@ -235,17 +237,18 @@ export function startTrash(
           invalid++;
         }
       }
-      await verify();
       items.sort(
         (a, b) =>
           Date.parse(b.expiresAt) - Date.parse(a.expiresAt) ||
           a.title.localeCompare(b.title, "ko") ||
           a.entityId.localeCompare(b.entityId),
       );
+      if (didPurge) await verify();
       if (version !== revision) return;
       report = { status: invalid ? "partial" : "confirmed", items, pending };
       emit();
     } catch (error) {
+      if (!signal.aborted) {try {await verify();} catch (accountError) {error=accountError;}}
       if (!signal.aborted && version === revision) {
         if (
           error instanceof LmsRequestError &&
@@ -276,24 +279,8 @@ export function startTrash(
       }
     }
   };
-  const resume = () => {
-    if (!document.hidden && Date.now() - lastRead >= 30000) void refresh();
-  };
-  const timer = setInterval(() => {
-    if (!document.hidden) void refresh();
-  }, 120000);
-  document.addEventListener("visibilitychange", resume);
-  window.addEventListener("focus", resume);
-  signal.addEventListener(
-    "abort",
-    () => {
-      clearTimeout(expiryTimer);
-      clearInterval(timer);
-      document.removeEventListener("visibilitychange", resume);
-      window.removeEventListener("focus", resume);
-    },
-    { once: true },
-  );
+  const poll = visiblePoll(refresh, signal);
+  signal.addEventListener('abort', () => clearTimeout(expiryTimer), {once:true});
   emit();
   void refresh();
   return {

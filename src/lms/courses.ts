@@ -1,6 +1,7 @@
 import { logger } from '../logging';
 import { z } from 'zod';
 import { canvasPageUrl, getJsonPage, getLearningXJson, lmsIdSchema, LmsRequestError, nextCanvasPage } from './client';
+import { readAcademic } from './shared-read';
 
 const coursesSchema = z.array(z.object({
   id: lmsIdSchema,
@@ -31,7 +32,8 @@ export async function getCourses(termIds: readonly string[], signal: AbortSignal
 
 export async function reportCourses(termIds: readonly string[], signal: AbortSignal): Promise<Course[] | null> {
   try {
-    const courses = await getCourses(termIds, signal);
+    const terms = [...new Set(termIds)].sort();
+    const courses = await readAcademic<Course[]>({kind:'courses',terms}, signal, () => getCourses(terms, signal));
     if (signal.aborted) return null;
     logger.info('COURSES', 'CONFIRMED', { count: courses.length });
     return courses;

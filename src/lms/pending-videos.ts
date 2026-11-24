@@ -5,6 +5,7 @@ import { getLearningXJson, lmsIdSchema, LmsRequestError } from './client';
 import { getCurrentUser, type CurrentUser } from './current-user';
 import type { Course } from './courses';
 import { booleanSchema, dateSchema } from './values';
+import { readAcademic, consumeVideoValidation, videoCheckedAt } from './shared-read';
 
 const todosSchema = z.object({
   to_dos: z.array(z.object({ course_id: lmsIdSchema, todo_list: z.array(z.unknown()) })),
@@ -74,20 +75,20 @@ export async function reportPendingVideos(termIds: readonly string[], courses: r
   let result: PendingVideoResult | undefined;
   let failure: LmsRequestError['code'] = 'REQUEST_FAILED';
   try {
-    result = await getPendingVideos(termIds, courses, signal);
+    result = await readAcademic<PendingVideoResult>({kind:'videos',terms:[...termIds].sort(),courses:[...courses].sort((a,b)=>a.id.localeCompare(b.id))}, signal, () => getPendingVideos(termIds, courses, signal));
   } catch (error) {
     if (signal.aborted) return false;
     if (error instanceof LmsRequestError) failure = error.code;
   }
   try {
-    const current = await getCurrentUser(signal);
+    const current = consumeVideoValidation(signal) ? user : await getCurrentUser(signal);
     if (signal.aborted) return false;
     if (current.id !== user.id || current.loginId !== user.loginId) {
       logger.warn('PENDING_VIDEOS', 'ACCOUNT_CHANGED');
       onResult?.({ status: 'failed', items: [], checkedAt: Date.now(), fatal: true });
       return false;
     }
-    onResult?.({ items: result?.items ?? [], status: !result ? 'failed' : result.invalidItems ? 'partial' : 'confirmed', checkedAt: Date.now() });
+    onResult?.({ items: result?.items ?? [], status: !result ? 'failed' : result.invalidItems ? 'partial' : 'confirmed', checkedAt: videoCheckedAt(signal) });
     if (!result) {
       logger.warn('PENDING_VIDEOS', failure);
     } else {

@@ -1,5 +1,7 @@
 import { z } from "zod";
 import { isCanvasUrl } from "../messaging/ready";
+let readPermit: ((signal: AbortSignal) => Promise<() => void>) | undefined;
+export function setReadPermit(value: typeof readPermit) { readPermit = value; }
 
 export const lmsIdSchema = z
   .union([z.int().positive(), z.string().regex(/^[1-9]\d*$/)])
@@ -336,6 +338,9 @@ async function requestJsonPage(
   signal.throwIfAborted();
   const url = new URL(path, "https://canvas.ssu.ac.kr");
   if (!isCanvasUrl(url.href)) throw new LmsRequestError("INVALID_RESPONSE");
+  const academic = /^\/api\/v1\/courses(?:\/[1-9]\d*\/assignments)?$/.test(url.pathname) || url.pathname.startsWith('/learningx/api/v1/');
+  const release = readPermit && !probe && academic ? await readPermit(signal) : undefined;
+  if (signal.aborted) { release?.(); signal.throwIfAborted(); }
   const controller = new AbortController();
   const abort = () => controller.abort();
   signal.addEventListener("abort", abort, { once: true });
@@ -393,6 +398,7 @@ async function requestJsonPage(
     if (error instanceof LmsRequestError) throw error;
     throw new LmsRequestError("REQUEST_FAILED");
   } finally {
+    release?.();
     clearTimeout(timeout);
     signal.removeEventListener("abort", abort);
   }

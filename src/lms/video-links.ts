@@ -3,6 +3,7 @@ import { getCurrentUser, type CurrentUser } from './current-user';
 import { getVideos, type VideoResult } from './modules';
 import { learningListLink, videoLocator } from './source-links';
 import type { PersonalSnapshot } from '../personal/model';
+import { readAcademic } from './shared-read';
 
 // One resolver per account and collection scope; the owner aborts it on refresh or scope change.
 export function createVideoResolver(user: CurrentUser, signal: AbortSignal) {
@@ -12,16 +13,16 @@ export function createVideoResolver(user: CurrentUser, signal: AbortSignal) {
     const locator = videoLocator(source);
     if (!locator || !learningListLink(source.courseId, toolId)) throw new LmsRequestError('INVALID_RESPONSE');
     let request = courses.get(source.courseId);
-    if (!request) { request = getVideos(source.courseId, signal); courses.set(source.courseId, request); }
+    if (!request) { request = readAcademic<VideoResult>({kind:'modules',course:source.courseId}, signal, () => getVideos(source.courseId, signal)); courses.set(source.courseId, request); }
     let moduleItemId: string | undefined, failure: unknown;
     try {
-      const result = await request;
+      const result = await request.catch(error => {if (courses.get(source.courseId) === request) courses.delete(source.courseId); throw error;});
       const item = result.items.find(video => video.courseId === source.courseId && video.id === locator.componentId);
       if (item?.moduleItemIds.length !== 1) throw new LmsRequestError('INVALID_RESPONSE');
       moduleItemId = item.moduleItemIds[0];
     } catch (error) {
       failure = error;
-      if (courses.get(source.courseId) === request) courses.delete(source.courseId);
+
     }
     signal.throwIfAborted();
     let current: CurrentUser;

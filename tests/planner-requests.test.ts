@@ -4,6 +4,7 @@ const local = vi.hoisted(()=>({value:{} as Record<string,unknown>}));
 vi.mock('wxt/browser',()=>({browser:{storage:{local:{get:async()=>structuredClone(local.value),set:async(o:object)=>{Object.assign(local.value,structuredClone(o));},remove:async(k:string)=>{delete local.value[k];}}}}}));
 import {startPlannerDeletion} from '../src/lms/planner-delete';
 import {startPlannerRestore, type RestoreState} from '../src/lms/planner-restore';
+import {startPlannerSession} from '../src/lms/planner-session';
 import {startTrash} from '../src/lms/trash';
 const user={id:'42',loginId:'fixture'};
 afterEach(()=>{vi.unstubAllGlobals();vi.useRealTimers();});
@@ -29,6 +30,7 @@ it.each([[false,false],[true,false],[false,true]])('counts actual HTTP requests 
     else if(p==='/api/v1/planner_notes'&&method==='POST'){out={...JSON.parse(init.body as string),id:2,user_id:42,workflow_state:'active'};notes.push(out);if(lost)throw new Error('lost POST response');}
     else if(p==='/api/v1/planner/overrides'&&method==='GET')out=overrides;
     else if(p==='/api/v1/planner/overrides'&&method==='POST'){out={...JSON.parse(init.body as string),id:8,user_id:42,workflow_state:'active'};overrides.push(out);}
+    else if(p.startsWith('/api/v1/planner/overrides/')){out=overrides.find(n=>String(n.id)===p.split('/').pop());if(method==='PUT')Object.assign(out,JSON.parse(init.body as string));}
     else if(p.startsWith('/api/v1/planner_notes/')){out=notes.find(n=>String(n.id)===p.split('/').pop());if(method==='DELETE')out.workflow_state='deleted';}
     else throw new Error('Unexpected HTTP '+method+' '+p);
     const response=new Response(JSON.stringify(out),{status});Object.defineProperty(response,'url',{value:url.href});return response;
@@ -55,5 +57,17 @@ it.each([[false,false],[true,false],[false,true]])('counts actual HTTP requests 
     expect(calls.filter(c=>c==='GET /api/v1/planner_notes')).toHaveLength(1);
     expect(calls.filter(c=>c==='GET /api/v1/planner/overrides')).toHaveLength(0);
     expect(accepted).toHaveBeenCalledWith(expect.objectContaining({id:'2',markedComplete:completed}));
+    calls.length=0;
+    let trashStatus='loading';
+    startTrash(user,abort.signal,r=>{trashStatus=r.status;},()=>{throw new Error('fatal');});
+    await vi.waitFor(()=>expect(trashStatus).toBe('confirmed'));
+    expect(calls).toHaveLength(4);expect(calls.filter(c=>c.endsWith('/profile'))).toHaveLength(2);
+    let ready=false;
+    const session=startPlannerSession(user,abort.signal,r=>{ready=r.status==='confirmed';});
+    await vi.waitFor(()=>expect(ready).toBe(true));
+    calls.length=0;
+    expect((await session.set('2',!completed)).status).toBe('saved');
+    expect(calls).toHaveLength(completed?4:3);
+
   } finally{abort.abort();}
 });

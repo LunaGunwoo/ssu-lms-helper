@@ -20,7 +20,7 @@ export const snapshotSchema = z.strictObject({
 export const personalRecordSchema = z.strictObject({ schemaVersion: z.literal(1), value: z.enum(['none', 'handled']), mutationId: z.uuid(), updatedAt: z.iso.datetime({ offset: true }), snapshot: snapshotSchema });
 export type PersonalRecord = z.infer<typeof personalRecordSchema>;
 export type PersonalSnapshot = z.infer<typeof snapshotSchema>;
-export type PersonalView = { records: PersonalRecord[]; pending: number; status: 'local' | 'saved' | 'pending' | 'uncertain' | 'failed' | 'auth'; checkedAt?: number; revision?: number;
+export type PersonalView = { retryAt?: number; failureKind?: 'read' | 'write'; records: PersonalRecord[]; pending: number; status: 'local' | 'saved' | 'pending' | 'uncertain' | 'failed' | 'auth'; checkedAt?: number; revision?: number;
   itemStates?: { key: string; mutationId: string; status: 'saving' | 'failed' | 'uncertain' }[] };
 export const userSchema = z.strictObject({ id, loginId: z.string().min(1).max(1024) });
 export const personalMessageSchema = z.discriminatedUnion('type', [

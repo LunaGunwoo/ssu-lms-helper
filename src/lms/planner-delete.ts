@@ -1,3 +1,4 @@
+import {readPlannerJournal} from './planner-journal';
 import { plannerEntity, withPlannerLock } from './planner-binding';
 import { lifecycleSchema, trashExpiry } from "./trash";
 import { z } from "zod";
@@ -149,7 +150,7 @@ export function startPlannerDeletion(
     try {
       account = await accountKey(user.id);
       for (const [name, data] of Object.entries(
-        await browser.storage.local.get(null),
+        await readPlannerJournal(signal),
       ))
         if (name.startsWith(`plannerDelete:${account}:`)) {
           const r = journalSchema.parse(data);

@@ -1,3 +1,4 @@
+import {readPlannerJournal} from './planner-journal';
 import { z } from 'zod';
 import { browser } from 'wxt/browser';
 import { accountKey } from '../personal/model';
@@ -38,7 +39,7 @@ export function startPlannerCreation(user: CurrentUser, signal: AbortSignal, pub
   const initialized = (async () => {
     try {
       account = await accountKey(user.id);
-      const values = await browser.storage.local.get(null);
+      const values = await readPlannerJournal(signal);
       for (const [name, value] of Object.entries(values)) {
         if (!name.startsWith(`plannerCreate:${account}:`)) continue;
         const record = journalSchema.parse(value);
@@ -71,7 +72,9 @@ export function startPlannerCreation(user: CurrentUser, signal: AbortSignal, pub
         await persist({ ...record, stage: 'uncertain' });
         await verify();
         await persist({ ...record, stage: 'confirmed' });
-        signal.throwIfAborted(); accept(note); return true;
+        signal.throwIfAborted(); accept(note);
+        await browser.storage.local.remove(key(record.requestId)).catch(() => {});
+        return true;
       } catch (error) {
         if (!sent) await browser.storage.local.remove(key(record.requestId)).catch(() => {});
         if (sent) { record.stage = 'uncertain'; state.unresolved = [record]; await persist(record).catch(() => {}); }

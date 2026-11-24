@@ -163,11 +163,12 @@ export function personalRows(state: PanelState) {
         r.value === "handled" &&
         (!state.termIds || state.termIds.includes(r.snapshot.termId)),
     ) ?? [];
+  const currentKeys = new Set(current.map(row=>row.key));
   const candidates = sortRows([
     ...current,
     ...records
       .filter(
-        (record) => !current.some((row) => row.key === record.snapshot.key),
+        (record) => !currentKeys.has(record.snapshot.key),
       )
       .map((record) => {
         const link = sourceLink(record.snapshot, state.videoLinks);

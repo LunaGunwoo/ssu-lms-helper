@@ -1,3 +1,4 @@
+vi.mock('../src/lms/shared-read', async original => ({...await original(),createAcademicReader:vi.fn(),setAcademicReader:vi.fn()}));
 vi.mock('../src/lms/planner-restore', () => ({startPlannerRestore: vi.fn(() => ({restore:vi.fn(), recheck:vi.fn(), connect:vi.fn(), retry:vi.fn()}))}));
 vi.mock("../src/lms/trash", () => ({
   startTrash: vi.fn(() => ({ refresh: vi.fn(), setRestoring:vi.fn(),removeRestored:vi.fn(),acceptDeleted:vi.fn() })),
@@ -996,7 +997,7 @@ describe("shared page entrypoint", () => {
     "profile_failure",
     "cancelled",
   ] as const)(
-    "waits for the pending-video account check before assignments: %s",
+    "collects assignments independently while validating pending videos: %s",
     async (scenario) => {
       const terms =
         await vi.importActual<typeof import("../src/lms/terms")>(
@@ -1059,8 +1060,8 @@ describe("shared page entrypoint", () => {
         '<header class="xndb-header"><div class="xndb-header-selected_term-wrap"><button class="xndb-header-selected_term-button" value="10"></button></div></header><main class="xn-main-section"></main>';
       startPage();
       await vi.advanceTimersByTimeAsync(0);
-      expect(getCurrentUser).toHaveBeenCalledOnce();
-      expect(assignments()).toEqual([]);
+      expect(getCurrentUser).toHaveBeenCalledTimes(2);
+      expect(assignments()).toHaveLength(1);
       expect(
         info.mock.calls.filter((call) => call[1] === "PENDING_VIDEOS"),
       ).toEqual([]);
@@ -1073,8 +1074,8 @@ describe("shared page entrypoint", () => {
         });
       await vi.advanceTimersByTimeAsync(0);
       const allowed = scenario === "success" || scenario === "todo_failure";
-      expect(assignments()).toHaveLength(allowed ? 1 : 0);
-      expect(getCurrentUser).toHaveBeenCalledTimes(allowed ? 2 : 1);
+      expect(assignments()).toHaveLength(1);
+      expect(getCurrentUser).toHaveBeenCalledTimes(2);
       const warnings = warn.mock.calls.filter(
         (call) => call[1] === "PENDING_VIDEOS",
       );
@@ -1088,7 +1089,7 @@ describe("shared page entrypoint", () => {
     },
   );
 
-  it("cancels pending videos on term changes and never starts assignments from the obsolete scope", async () => {
+  it("cancels old pending videos without blocking either scope assignment collection", async () => {
     const terms =
       await vi.importActual<typeof import("../src/lms/terms")>(
         "../src/lms/terms",
@@ -1174,20 +1175,20 @@ describe("shared page entrypoint", () => {
     expect(pending).toHaveLength(2);
     pending[0]!.complete();
     await vi.advanceTimersByTimeAsync(0);
-    expect(getCurrentUser).not.toHaveBeenCalled();
+    expect(getCurrentUser).toHaveBeenCalledTimes(2);
     expect(console.table).not.toHaveBeenCalled();
     expect(
       fetchMock.mock.calls.filter((call) =>
         String(call[0]).includes("/assignments?"),
       ),
-    ).toEqual([]);
+    ).toHaveLength(2);
     pending[1]!.complete();
     await vi.advanceTimersByTimeAsync(0);
     expect(
       fetchMock.mock.calls
         .filter((call) => String(call[0]).includes("/assignments?"))
         .map((call) => new URL(String(call[0])).pathname),
-    ).toEqual(["/api/v1/courses/201/assignments"]);
+    ).toEqual(["/api/v1/courses/101/assignments", "/api/v1/courses/201/assignments"]);
     expect(
       info.mock.calls.filter((call) => call[1] === "PENDING_VIDEOS"),
     ).toEqual([

@@ -1,3 +1,4 @@
+import { visiblePoll } from './visible-poll';
 import { LmsRequestError } from './client';
 import type { CurrentUser } from './current-user';
 import { reportPlannerNotes, setPlannerNoteCompletion, type PlannerNote } from './planner';
@@ -19,7 +20,7 @@ export function startPlannerSession(user: CurrentUser, signal: AbortSignal, publ
   const refresh = async (background = true) => {
     if (signal.aborted || reading || saving.size || creating) return;
     const current = ++generation;
-    reading = new AbortController(); lastRead = Date.now();
+    reading = new AbortController(); lastRead = Date.now(); poll.started();
     const requestSignal = AbortSignal.any([signal, reading.signal]);
     const allowed = await reportPlannerNotes(user, requestSignal, result => {
       if (requestSignal.aborted || current !== generation) return;
@@ -32,10 +33,8 @@ export function startPlannerSession(user: CurrentUser, signal: AbortSignal, publ
     reading = undefined;
     if (!allowed) fatal();
   };
-  const resume = () => { if (!document.hidden && Date.now() - lastRead >= 30_000) void refresh(); };
-  const timer = setInterval(() => { if (!document.hidden) void refresh(); }, 120_000);
-  document.addEventListener('visibilitychange', resume); window.addEventListener('focus', resume);
-  signal.addEventListener('abort', () => { cancelRead(); clearInterval(timer); document.removeEventListener('visibilitychange', resume); window.removeEventListener('focus', resume); }, { once: true });
+  const poll = visiblePoll(refresh, signal);
+  signal.addEventListener('abort', cancelRead, {once:true});
   void refresh(false);
   return {
     refresh,
@@ -75,7 +74,7 @@ export function startPlannerSession(user: CurrentUser, signal: AbortSignal, publ
         return { status: 'uncertain', message: '저장 결과 확인 필요 · 다음 조회에서 다시 확인합니다.' };
       } finally {
         saving.delete(id);
-        if (!saving.size && !signal.aborted) void refresh();
+
       }
     },
   };

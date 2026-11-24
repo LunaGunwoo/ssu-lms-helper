@@ -52,7 +52,7 @@ it('cancels stale reads, lets different notes save concurrently and resumes poll
   server = server.map(note => ({ ...note, markedComplete: true }));
   saves[0]!.resolve(server[0]!); await first; expect(reportPlannerNotes).toHaveBeenCalledTimes(2);
   saves[1]!.resolve(server[1]!); await second; await vi.advanceTimersByTimeAsync(0);
-  expect(reportPlannerNotes).toHaveBeenCalledTimes(3); expect(publish).toHaveBeenLastCalledWith(expect.objectContaining({ items: server }));
+  expect(reportPlannerNotes).toHaveBeenCalledTimes(2); expect(publish).toHaveBeenLastCalledWith(expect.objectContaining({ items: server }));
 });
 it.each(['saved', 'opposite', 'unknown', 'account'] as const)('reconciles a failed write without repeating it: %s', async scenario => {
   const publish = vi.fn(result => { if (result.fatal) controller.abort(); });

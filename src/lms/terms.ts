@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { getLearningXJson, lmsIdSchema, LmsRequestError } from './client';
 import type { CurrentUser } from './current-user';
 import { observeTermSelection } from '../term-selection';
+import { readAcademic } from './shared-read';
 
 const termsSchema = z.object({
   enrollment_terms: z.array(z.object({ id: lmsIdSchema, name: z.string().trim().min(1) })),
@@ -29,7 +30,7 @@ export async function reportTermScope(
   onChange?: (scope: TermScope) => void,
 ): Promise<void> {
   try {
-    const terms = await getTerms(user.loginId, signal);
+    const terms = await readAcademic<Term[]>({kind:'terms'}, signal, () => getTerms(user.loginId, signal));
     if (signal.aborted) return;
     const ids = new Set(terms.map(term => term.id));
     observeTermSelection(doc, selection => {
