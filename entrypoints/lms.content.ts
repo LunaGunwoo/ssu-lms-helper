@@ -22,6 +22,7 @@ import {
 import { browser } from "wxt/browser";
 import { defineContentScript } from "wxt/utils/define-content-script";
 import { isDashboard, waitForDashboard } from "../src/dashboard";
+import { startCourseTitleLinks } from "../src/lms/course-title-links";
 import { isCanvasUrl, PAGE_MATCHES } from "../src/messaging/ready";
 import { reportReady } from "../src/messaging/report-ready";
 import {
@@ -664,6 +665,14 @@ export default defineContentScript({
           if (!signal.aborted) failAll();
         });
     };
+    let courseTitleSection: Element | null = null;
+    let stopCourseTitles: (() => void) | undefined;
+    const syncCourseTitles = (section: Element | null) => {
+      if (courseTitleSection === section) return;
+      stopCourseTitles?.();
+      courseTitleSection = section;
+      stopCourseTitles = section ? startCourseTitleLinks(section) : undefined;
+    };
     const detect = () => {
       if (initialized || ctx.isInvalid) return;
       stopDetection();
@@ -671,6 +680,7 @@ export default defineContentScript({
         document,
         () => {
           initialized = true;
+          syncCourseTitles(document.querySelector(".xn-main-section"));
           void reportReady();
           const generation = ++mountGeneration;
           void (async () => {
@@ -714,7 +724,9 @@ export default defineContentScript({
     let main: Element | null = document.querySelector(".xn-main-section");
     const observer = new MutationObserver(() => {
       const current = document.querySelector(".xn-main-section");
-      if (initialized && !isDashboard(document)) {
+      const dashboard = isDashboard(document);
+      syncCourseTitles(dashboard ? current : null);
+      if (initialized && !dashboard) {
         initialized = false;
         stopCollection();
         session?.abort();
@@ -732,7 +744,7 @@ export default defineContentScript({
         paint();
       }
       main = current;
-      if (!initialized && isDashboard(document)) detect();
+      if (!initialized && dashboard) detect();
     });
     observer.observe(document, { childList: true, subtree: true });
     ctx.signal.addEventListener(
@@ -740,6 +752,7 @@ export default defineContentScript({
       () => {
         observer.disconnect();
         stopDetection();
+        stopCourseTitles?.();
       },
       { once: true },
     );

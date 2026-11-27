@@ -107,7 +107,8 @@ async function mount() {
 
 it('disables the popup until loaded, saves once and reflects the stored setting on reopen', async () => {
   let releaseRead!: (data: unknown) => void;
-  storage.get.mockReturnValueOnce(new Promise(resolve => { releaseRead = resolve; }));
+  const debugRead = new Promise(resolve => { releaseRead = resolve; });
+  storage.get.mockImplementation(key => key === 'debugEnabled' ? debugRead : Promise.resolve({}));
   const ui = await mount();
   expect(ui.checkbox().disabled).toBe(true);
   await act(async () => releaseRead({ debugEnabled: true }));
@@ -145,4 +146,28 @@ it('keeps the original value after save failure, allows retry and follows extern
   expect(ui.host.querySelector('[role=alert]')).toBeNull();
   await act(async () => notify(false)); expect(ui.checkbox().checked).toBe(false);
   await act(async () => ui.root.unmount());
+});
+
+it('keeps the saved course destination when a write fails and applies a successful retry', async () => {
+  storage.set.mockRejectedValueOnce(new Error('failed')).mockImplementationOnce(async data => {
+    notify(data.courseTitleDestination, 'local', 'courseTitleDestination');
+  });
+  const ui = await mount();
+  const select = ui.host.querySelector('select')!;
+  const chooseWeekly = () => {
+    select.value = 'weekly';
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+  };
+  try {
+    expect(select.value).toBe('home');
+    await act(async () => chooseWeekly());
+    expect(select.value).toBe('home');
+    expect(ui.host.querySelector('[role=alert]')?.textContent).toContain('저장하지 못했습니다');
+    await act(async () => chooseWeekly());
+    expect(select.value).toBe('weekly');
+    expect(storage.set).toHaveBeenLastCalledWith({ courseTitleDestination: 'weekly' });
+    expect(ui.host.querySelector('[role=alert]')).toBeNull();
+  } finally {
+    await act(async () => ui.root.unmount());
+  }
 });
