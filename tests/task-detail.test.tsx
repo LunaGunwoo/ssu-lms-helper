@@ -162,7 +162,7 @@ it("confirms deletion inside the detail, cancels without writing and closes afte
   expect(remove).toHaveBeenCalledExactlyOnceWith("1");
   expect(container.querySelector('[role="dialog"]')).toBeNull();
 });
-it("edits a personal note in place, retains its draft after closing and returns to updated details", async () => {
+it("retains a personal note draft on close, discards it on cancel, and applies only a saved edit", async () => {
   const original: EditableNote = {
     id: "1",
     userId: "42",
@@ -186,8 +186,9 @@ it("edits a personal note in place, retains its draft after closing and returns 
     render();
     return { status: "saved", note: changed };
   });
+  const read = vi.fn<EditActions["read"]>(async () => original);
   const actions: EditActions = {
-    read: vi.fn(async () => original),
+    read,
     save,
     recheck: vi.fn(),
   };
@@ -198,8 +199,13 @@ it("edits a personal note in place, retains its draft after closing and returns 
   await act(async () => render());
   await click(trigger(note.title));
   await click(container.querySelector('[aria-label="개인 할 일 수정"]')!);
-  const input = container.querySelector("form input") as HTMLInputElement;
-  expect(input.value).toBe(note.title);
+  const titleInput = () => container.querySelector<HTMLInputElement>("form input")!;
+  const changeTitle = (value: string) => act(async () => {
+    const input = titleInput();
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  expect(titleInput().value).toBe(note.title);
   expect(
     container.querySelector(".task-detail-footer .planner-submit"),
   ).not.toBeNull();
@@ -212,19 +218,39 @@ it("edits a personal note in place, retains its draft after closing and returns 
   expect(
     (container.querySelector(".planner-submit") as HTMLButtonElement).disabled,
   ).toBe(true);
+  const memoInput = () => container.querySelector<HTMLTextAreaElement>("form textarea")!;
   await act(async () => {
-    Object.getOwnPropertyDescriptor(
-      HTMLInputElement.prototype,
-      "value",
-    )!.set!.call(input, "Edited");
+    const input = memoInput();
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(input, "Unsaved memo draft");
     input.dispatchEvent(new Event("input", { bubbles: true }));
   });
+  await changeTitle("Discard this draft");
+  await click(container.querySelector('[aria-label="상세 닫기"]')!);
+  let finishRead!: (note: EditableNote) => void;
+  read.mockImplementationOnce(() => new Promise((resolve) => { finishRead = resolve; }));
+  await click(trigger(note.title));
+  expect(container.querySelector('[role="dialog"] h3')?.textContent).toBe("개인 할 일 수정");
+  expect(titleInput().value).toBe("Discard this draft");
+  expect(memoInput().value).toBe("Unsaved memo draft");
+  const submit = container.querySelector<HTMLButtonElement>(".planner-submit")!;
+  expect(submit.disabled).toBe(true);
+  expect(container.textContent).not.toContain("편집 중인 메모를 저장한 뒤 체크할 수 있습니다.");
+  await act(async () => finishRead(original));
+  expect(submit.disabled).toBe(false);
+  const cancel = container.querySelector<HTMLButtonElement>(".task-detail-footer .task-cancel")!;
+  expect(cancel.textContent).toBe("취소");
+  expect(cancel.type).toBe("button");
+  await click(cancel);
+  expect(save).not.toHaveBeenCalled();
+  expect(container.querySelector("form")).toBeNull();
+  expect(container.querySelector('[role="dialog"] h3')?.textContent).toBe(note.title);
   await click(container.querySelector('[aria-label="상세 닫기"]')!);
   await click(trigger(note.title));
+  expect(container.querySelector("form")).toBeNull();
   await click(container.querySelector('[aria-label="개인 할 일 수정"]')!);
-  expect(
-    (container.querySelector("form input") as HTMLInputElement).value,
-  ).toBe("Edited");
+  expect(titleInput().value).toBe(note.title);
+  expect(memoInput().value).toBe(original.details);
+  await changeTitle("Edited");
   await click(container.querySelector(".planner-submit")!);
   expect(save).toHaveBeenCalledExactlyOnceWith(original, { title: "Edited" });
   expect(container.querySelector("form")).toBeNull();
@@ -234,6 +260,9 @@ it("edits a personal note in place, retains its draft after closing and returns 
   expect(
     container.querySelector('[aria-label="개인 할 일 수정"]'),
   ).not.toBeNull();
+  await click(container.querySelector('[aria-label="상세 닫기"]')!);
+  await click(trigger("Edited"));
+  expect(container.querySelector("form")).toBeNull();
 });
 it("opens the creation form, preserves its draft across dismissal, and submits Korea time once", async () => {
   const submit = vi.fn(async () => true),
@@ -306,7 +335,7 @@ it("opens the creation form, preserves its draft across dismissal, and submits K
   expect(container.querySelector("form")).toBeNull();
 });
 
-it("opens a plain personal memo outside the scrolling list without another API request", async () => {
+it("opens an untagged personal memo through the Markdown renderer without another API request", async () => {
   const loadDetail = vi.fn();
   await act(async () =>
     root.render(
@@ -318,7 +347,7 @@ it("opens a plain personal memo outside the scrolling list without another API r
   expect(dialog).not.toBeNull();
   expect(dialog.closest(".task-list")).toBeNull();
   expect((dialog as HTMLElement).style.position).toBe("fixed");
-  expect(dialog.textContent).toContain(note.details);
+  expect(dialog.querySelector(".task-detail-body .wmde-markdown")?.textContent).toBe("Second line");
   expect(dialog.querySelector("script")).toBeNull();
   expect(dialog.textContent).toContain("예정 일시");
   expect(loadDetail).not.toHaveBeenCalled();

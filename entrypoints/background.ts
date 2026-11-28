@@ -5,6 +5,7 @@ import { handleReadyMessage } from '../src/messaging/ready';
 import { isCanvasUrl } from '../src/messaging/ready';
 import { PersonalWorker } from '../src/personal/worker';
 import { handleOpenVideo } from '../src/messaging/open-video';
+import { openMemoFile } from '../src/messaging/open-memo-file';
 import { ReadBroker } from '../src/lms/read-broker';
 import { academicDescriptor } from '../src/lms/shared-read';
 import { z } from 'zod';
@@ -54,6 +55,10 @@ export default defineBackground(() => {
   const personal = new PersonalWorker();
   const peers = new Map<string, { tab: number; frame: number; user: unknown }>();
   browser.runtime.onMessage.addListener((message: unknown, sender, sendResponse) => {
+    if (typeof message === 'object' && message && 'type' in message && message.type === 'OPEN_MEMO_FILE') {
+      void openMemoFile('href' in message ? message.href : undefined, sender).then(sendResponse);
+      return true;
+    }
     if (typeof message === 'object' && message !== null && 'type' in message && message.type === 'OPEN_VIDEO') {
       void handleOpenVideo(message, sender, browser.runtime.id, options => browser.tabs.create(options)).then(sendResponse);
       return true;

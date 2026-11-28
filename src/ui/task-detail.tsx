@@ -2,11 +2,13 @@ import type { RestoreActions, RestoreState } from '../lms/planner-restore';
 import type { DeleteActions } from "../lms/planner-delete";
 import { PlannerEditor, type EditDraft } from "./planner-editor";
 import type { EditActions, EditState } from "../lms/planner-edit";
-import { useEffect, useId, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { RefreshCw, Pencil, Trash2 } from "lucide-react";
 import { TaskPopover } from "./task-popover";
 import { LmsRequestError } from "../lms/client";
 import { assignmentBody } from "./detail-content";
+import { readPlannerMemo, toggleMemoTask } from "../lms/planner-memo";
+import { MemoMarkdown } from "./memo-markdown";
 import {
   formatTime,
   type DetailLoader,
@@ -58,7 +60,7 @@ export function TaskDetailPopover({
   const headingId = useId();
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deleteError, setDeleteError] = useState(false);
-  const [editing, setEditing] = useState(false);
+  const [editing, setEditing] = useState(() => editCache !== undefined);
   const [result, setResult] = useState<Result>({ status: "loading" });
   const [retry, setRetry] = useState(0);
   useEffect(() => {
@@ -102,6 +104,9 @@ export function TaskDetailPopover({
         : "",
     [detail?.body.kind, detail?.body.value, row.href],
   );
+  const memo = row.type === "개인" && detail && !detail.restricted && detail.body.kind === "text"
+    ? detail.body.value
+    : undefined;
   const date = detail?.due ?? row.due;
   const dateText =
     date.kind === "known"
@@ -122,7 +127,7 @@ export function TaskDetailPopover({
         actions={editActions}
         state={editState}
         courses={courses}
-        saved={() => {
+        finishEditing={() => {
           updateEdit(undefined);
           setEditing(false);
         }}
@@ -201,7 +206,7 @@ export function TaskDetailPopover({
             </button>
             <button
               type="button"
-              className="task-confirm-cancel"
+              className="task-cancel"
               disabled={deleteState?.saving}
               onClick={() => setConfirmDelete(false)}
             >
@@ -247,7 +252,11 @@ export function TaskDetailPopover({
           </div>
           <div className="task-detail-description">
             <span>세부 정보</span>
-            <div className="task-detail-body">
+            {memo !== undefined ? (
+              <PersonalMemo details={memo} noteId={row.key.slice(8)}
+                actions={restoreActions ? undefined : editActions} state={editState}
+                locked={mutationBusy} />
+            ) : <div className="task-detail-body">
               {detail ? (
                 detail.restricted ? (
                   <p role="status">
@@ -255,9 +264,7 @@ export function TaskDetailPopover({
                     주세요.
                   </p>
                 ) : detail.body.kind === "text" ? (
-                  <p className="task-detail-text">
-                    {detail.body.value || "등록된 내용이 없습니다."}
-                  </p>
+                  <p className="task-detail-text">{detail.body.value || "등록된 내용이 없습니다."}</p>
                 ) : html ? (
                   <div dangerouslySetInnerHTML={{ __html: html }} />
                 ) : (
@@ -279,12 +286,49 @@ export function TaskDetailPopover({
               ) : (
                 <p role="status">세부 정보를 불러오는 중입니다.</p>
               )}
-            </div>
+            </div>}
           </div>
         </div>
       )}
     </TaskPopover>
   );
+}
+
+function PersonalMemo({ details, noteId, actions, state, locked }: {
+  details: string;
+  noteId: string;
+  actions: EditActions | undefined;
+  state: EditState | undefined;
+  locked: boolean;
+}) {
+  const guard = useRef(false);
+  const [pending, setPending] = useState<string>();
+  const [error, setError] = useState(false);
+  const body = readPlannerMemo(details);
+  const save = actions?.saveMemoTask;
+  const disabled = locked || pending !== undefined || state?.saving || state?.uncertain;
+  const message = pending !== undefined ? "체크리스트 저장 중" : state?.message ||
+    (error ? "체크를 저장하지 못했습니다. 다시 시도해 주세요." : "");
+  return <div className="task-detail-memo">
+    {save && message && <p className="task-detail-memo-status" role="status">
+      {message}
+      {state?.uncertain && <button type="button" disabled={state.saving}
+        onClick={() => void actions.recheck(noteId)}>저장 결과 다시 확인</button>}
+    </p>}
+    <div className="task-detail-body">
+      <MemoMarkdown body={pending ?? body} tasksDisabled={disabled} onTaskChange={save ? async (offset, checked) => {
+        if (guard.current || disabled) return;
+        const next = toggleMemoTask(body, offset, checked);
+        if (next === body) return;
+        guard.current = true;
+        setPending(next);
+        setError(false);
+        try { setError((await save(noteId, details, offset, checked)).status === "failed"); }
+        catch { setError(true); }
+        finally { guard.current = false; setPending(undefined); }
+      } : undefined} />
+    </div>
+  </div>;
 }
 
 function RestoreRecovery({ entity, state, actions }: {

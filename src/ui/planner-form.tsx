@@ -1,5 +1,6 @@
 import { useId, useRef, useState } from "react";
 import { TaskPopover } from "./task-popover";
+import { PlannerMemoEditor } from "./planner-memo-editor";
 import {
   koreaInput,
   koreaToday,
@@ -151,6 +152,7 @@ export function PlannerFields({
   dateRequired?: boolean;
   courseLocked?: boolean;
 }) {
+  const memoId = useId();
   const missingCourse =
     !!draft.courseId && !courses.some((c) => c.id === draft.courseId);
   return (
@@ -193,14 +195,13 @@ export function PlannerFields({
           ))}
         </select>
       </label>
-      <label>
-        메모
-        <textarea
-          rows={3}
-          value={draft.details}
-          onChange={(e) => update({ ...draft, details: e.target.value })}
-        />
-      </label>
+      <div className="planner-memo">
+        <div className="planner-field-heading">
+          <label htmlFor={memoId}>메모</label>
+        </div>
+        <PlannerMemoEditor id={memoId} details={draft.details}
+          disabled={disabled} update={details => update({ ...draft, details })} />
+      </div>
     </fieldset>
   );
 }

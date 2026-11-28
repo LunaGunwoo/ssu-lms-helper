@@ -7,18 +7,24 @@ import { getCurrentUser, type CurrentUser } from './current-user';
 import { noteSchema } from './planner';
 import { koreaInput } from './planner-create';
 import type { PlannerDraft } from '../ui/planner-form';
+import { readPlannerMemo, toggleMemoTask } from './planner-memo';
 
 export type EditableNote = z.infer<typeof noteSchema> & { courseLocked: boolean };
 export const patchSchema = z.strictObject({ title: z.string().trim().min(1).optional(), details: z.string().optional(), todoDate: z.iso.datetime().optional(), courseId: z.string().regex(/^[1-9]\d*$/).nullable().optional() });
 export type PlannerNotePatch = z.infer<typeof patchSchema>;
 export type EditState = { saving: boolean; uncertain: boolean; message: string };
 export type EditResult = { status: 'saved'; note: EditableNote } | { status: 'failed' | 'uncertain' };
-export type EditActions = { read: (id: string, signal: AbortSignal) => Promise<EditableNote>; save: (base: EditableNote, patch: PlannerNotePatch) => Promise<EditResult>; recheck: (id: string) => Promise<EditResult> };
+export type EditActions = {
+  read: (id: string, signal: AbortSignal) => Promise<EditableNote>;
+  save: (base: EditableNote, patch: PlannerNotePatch) => Promise<EditResult>;
+  saveMemoTask?: (id: string, details: string, offset: number, checked: boolean) => Promise<EditResult>;
+  recheck: (id: string) => Promise<EditResult>;
+};
 const journalSchema = z.object({ account: z.string(), requestId: z.uuid(), noteId: z.string().regex(/^[1-9]\d*$/), patch: patchSchema });
 type Journal = z.infer<typeof journalSchema>;
 export function editDraft(note: EditableNote): PlannerDraft {
   const date = note.due.kind === 'known' ? new Date(Date.parse(note.due.at) + 9 * 3600000).toISOString().slice(0, 16) : '';
-  return { title: note.title, details: note.details, date, courseId: note.courseId ?? '' };
+  return { title: note.title, details: readPlannerMemo(note.details), date, courseId: note.courseId ?? '' };
 }
 export function deriveNotePatch(base: EditableNote, draft: PlannerDraft): PlannerNotePatch {
   const original = editDraft(base), patch: PlannerNotePatch = {};
@@ -75,38 +81,56 @@ export function startPlannerEditing(user: CurrentUser, signal: AbortSignal, publ
     } catch { status('_storage', false, true, '수정 요청 기록을 읽지 못했습니다. 새로고침으로 다시 확인해 주세요.'); }
   })();
   const finish = async (id: string) => { for (const [requestId, record] of pending) if (record.noteId === id) { await browser.storage.local.remove(key(requestId)); pending.delete(requestId); } };
-  return {
-    async read(id: string, localSignal: AbortSignal) { await initialized; if (!ready) throw new Error('STORAGE_FAILED'); try { return await read(id, localSignal); } catch (error) { if (!signal.aborted && !localSignal.aborted) failure(error, id, !!states[id]?.uncertain); throw error; } },
-    async save(base: EditableNote, input: PlannerNotePatch, validate: () => void = () => {}): Promise<EditResult> {
-      await initialized; if (!ready || signal.aborted || states[base.id]?.saving || states[base.id]?.uncertain) return { status: 'failed' };
-      const patch = patchSchema.parse(input);
-      if (!Object.keys(patch).length) return { status: 'saved', note: base };
+  async function persist(id: string, patch: PlannerNotePatch, validate?: () => void, expectedDetails?: string): Promise<EditResult> {
+      await initialized; if (!ready || signal.aborted || states[id]?.saving || states[id]?.uncertain) return { status: 'failed' };
       if (new TextEncoder().encode(JSON.stringify(patch)).length > 128 * 1024) throw new Error('INPUT_TOO_LARGE');
-      session.acquire(base.id); status(base.id, true, false, '');
+      session.acquire(id); status(id, true, false, '');
       let sent = false;
-      const record: Journal = { account, requestId: crypto.randomUUID(), noteId: base.id, patch };
+      const record: Journal = { account, requestId: crypto.randomUUID(), noteId: id, patch };
       try {
-        const latest = await read(base.id, signal);
+        const latest = await read(id, signal);
+        if (expectedDetails !== undefined && latest.details !== expectedDetails) {
+          session.updateContent(latest);
+          status(id, false, false, '메모가 다른 곳에서 바뀌었습니다. 내용을 확인하고 다시 체크해 주세요.');
+          return { status: 'failed' };
+        }
         if (patch.courseId !== undefined && latest.courseLocked) throw new LmsRequestError('INVALID_RESPONSE');
-        validate();
+        validate?.();
         await browser.storage.local.set({ [key(record.requestId)]: record }); pending.set(record.requestId, record);
-        signal.throwIfAborted(); validate(); sent = true;
-        const result = parse(await patchPlannerNote(base.id, patch, signal), base.id);
+        signal.throwIfAborted(); validate?.(); sent = true;
+        const result = parse(await patchPlannerNote(id, patch, signal), id);
         await verify(signal); if (!matches(result, patch)) throw new LmsRequestError('INVALID_RESPONSE');
-        await finish(base.id); signal.throwIfAborted(); session.updateContent(result); status(base.id, false, false, '');
+        await finish(id); signal.throwIfAborted(); session.updateContent(result); status(id, false, false, '');
         return { status: 'saved', note: result };
       } catch (error) {
         if (!signal.aborted && sent) {
           try {
-            const actual = await read(base.id, signal); await finish(base.id); session.updateContent(actual);
-            if (matches(actual, patch)) { status(base.id, false, false, ''); return { status: 'saved', note: actual }; }
-            status(base.id, false, false, '현재 저장된 내용이 입력과 다릅니다. 입력한 내용으로 다시 저장할 수 있습니다.'); return { status: 'failed' };
+            const actual = await read(id, signal); await finish(id); session.updateContent(actual);
+            if (matches(actual, patch)) { status(id, false, false, ''); return { status: 'saved', note: actual }; }
+            status(id, false, false, expectedDetails === undefined
+              ? '현재 저장된 내용이 입력과 다릅니다. 입력한 내용으로 다시 저장할 수 있습니다.'
+              : '체크가 저장되지 않았습니다. 최신 내용을 확인하고 다시 체크해 주세요.'); return { status: 'failed' };
           } catch (checkError) { error = checkError; }
         }
-        if (error instanceof LmsRequestError && error.status === 404) { await finish(base.id); failure(error, base.id, false); return { status: 'failed' }; }
-        if (!sent) await finish(base.id).catch(() => {});
-        failure(error, base.id, sent); return { status: sent ? 'uncertain' : 'failed' };
-      } finally { session.release(base.id); }
+        if (error instanceof LmsRequestError && error.status === 404) { await finish(id); failure(error, id, false); return { status: 'failed' }; }
+        if (!sent) await finish(id).catch(() => {});
+        failure(error, id, sent); return { status: sent ? 'uncertain' : 'failed' };
+      } finally { session.release(id); }
+  }
+  return {
+    async read(id: string, localSignal: AbortSignal) { await initialized; if (!ready) throw new Error('STORAGE_FAILED'); try { return await read(id, localSignal); } catch (error) { if (!signal.aborted && !localSignal.aborted) failure(error, id, !!states[id]?.uncertain); throw error; } },
+    async save(base: EditableNote, input: PlannerNotePatch, validate?: () => void): Promise<EditResult> {
+      const patch = patchSchema.parse(input);
+      if (Object.keys(patch).length) return persist(base.id, patch, validate);
+      await initialized;
+      return ready && !signal.aborted && !states[base.id]?.saving && !states[base.id]?.uncertain
+        ? { status: 'saved', note: base } : { status: 'failed' };
+    },
+    async saveMemoTask(id: string, details: string, offset: number, checked: boolean): Promise<EditResult> {
+      const body = readPlannerMemo(details);
+      const updated = toggleMemoTask(body, offset, checked);
+      if (updated === body) return { status: 'failed' };
+      return persist(id, { details: details.slice(0, details.length - body.length) + updated }, undefined, details);
     },
     async recheck(id: string): Promise<EditResult> {
       await initialized; if (!ready || signal.aborted || states[id]?.saving) return { status: 'failed' };

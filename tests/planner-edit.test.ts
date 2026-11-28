@@ -6,6 +6,7 @@ vi.mock('../src/lms/current-user', () => ({ getCurrentUser: vi.fn() }));
 import { getJsonPage, patchPlannerNote, LmsRequestError } from '../src/lms/client';
 import { getCurrentUser } from '../src/lms/current-user';
 import { deriveNotePatch, editDraft, startPlannerEditing, type EditableNote, type EditState } from '../src/lms/planner-edit';
+import { memoTaskOffset } from '../src/lms/planner-memo';
 const user = { id: '42', loginId: 'fixture' };
 const base: EditableNote = { id: '1', userId: '42', title: 'Title', details: 'Memo', courseId: '12', due: { kind: 'known', at: '2026-11-15T14:59:31.123Z' }, workflowState: 'active', courseLocked: false };
 const wire = (note = base) => ({ id: note.id, user_id: note.userId, title: note.title, details: note.details, todo_date: note.due.kind === 'known' ? note.due.at : null, course_id: note.courseId, workflow_state: note.workflowState });
@@ -40,6 +41,39 @@ it('overwrites an externally changed field with the later submitted value', asyn
   vi.mocked(getJsonPage).mockResolvedValueOnce({ url: 'https://canvas.ssu.ac.kr/api/v1/planner_notes/1', link: null, data: wire({ ...base, title: 'External' }) });
   expect(await start().save(base, { title: 'New' })).toMatchObject({ status: 'saved', note: { title: 'New' } });
   expect(patchPlannerNote).toHaveBeenCalledExactlyOnceWith('1', { title: 'New' }, expect.any(AbortSignal));
+  expect(records).toEqual({});
+});
+it('writes one marker in the saved memo without changing its original line endings or format', async () => {
+  const body = '- [ ] Repeat\r\n  - [X] Repeat';
+  const details = '<!-- ssu-lms-helper:memo:v1:markdown -->\r\n' + body;
+  const source = { ...base, details };
+  const offset = memoTaskOffset(body, body.lastIndexOf('-'));
+  vi.mocked(getJsonPage).mockResolvedValueOnce({ url: 'https://canvas.ssu.ac.kr/api/v1/planner_notes/1', link: null, data: wire(source) });
+  expect(deriveNotePatch(source, { ...editDraft(source), title: 'New' })).toEqual({ title: 'New' });
+  expect(editDraft(source).details).toBe(body);
+  expect(deriveNotePatch(source, { ...editDraft(source), details: body + '\r\nNext' })).toEqual({ details: body + '\r\nNext' });
+  expect(await start().saveMemoTask('1', details, offset!, false)).toMatchObject({ status: 'saved' });
+  expect(patchPlannerNote).toHaveBeenCalledExactlyOnceWith('1', { details: details.replace('[X]', '[ ]') }, expect.any(AbortSignal));
+});
+
+it('refreshes a stale saved memo without sending a checkbox PUT', async () => {
+  const oldDetails = '- [ ] Older';
+  const api = start();
+  expect(await api.saveMemoTask('1', oldDetails, 3, true)).toEqual({ status: 'failed' });
+  expect(patchPlannerNote).not.toHaveBeenCalled();
+  expect(owner.updateContent).toHaveBeenCalledWith(base);
+  expect(states['1']?.message).toContain('다른 곳');
+});
+
+it('reconciles a lost memo checkbox reply without repeating the write', async () => {
+  const details = '- [ ] Item';
+  const updated = details.replace('[ ]', '[x]');
+  const url = 'https://canvas.ssu.ac.kr/api/v1/planner_notes/1';
+  vi.mocked(patchPlannerNote).mockRejectedValueOnce(new Error('timeout'));
+  vi.mocked(getJsonPage).mockResolvedValueOnce({ url, link: null, data: wire({ ...base, details }) })
+    .mockResolvedValueOnce({ url, link: null, data: wire({ ...base, details: updated }) });
+  expect(await start().saveMemoTask('1', details, 3, true)).toMatchObject({ status: 'saved', note: { details: updated } });
+  expect(patchPlannerNote).toHaveBeenCalledOnce();
   expect(records).toEqual({});
 });
 it('does not PUT an empty patch or when the local journal fails', async () => {

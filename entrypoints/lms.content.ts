@@ -117,6 +117,11 @@ export default defineContentScript({
         if (!editing) throw new Error("ACCOUNT_CHANGED");
         return editing.recheck(id);
       },
+      async saveMemoTask(id, details, offset, checked) {
+        if (!editing || state.deletions?.[id]?.saving || state.deletions?.[id]?.uncertain)
+          return { status: "failed" };
+        return editing.saveMemoTask(id, details, offset, checked);
+      },
     };
     let creation: ReturnType<typeof startPlannerCreation> | undefined;
     const createActions: CreateActions = {

@@ -26,6 +26,7 @@
 .task-detail-footer {
   display: flex;
   justify-content: flex-end;
+  gap: 8px;
   flex-shrink: 0;
   padding: 10px;
   border-top: 1px solid #eee;
@@ -46,11 +47,11 @@
   gap: 8px;
   flex-shrink: 0;
 }
-.task-detail a {
+.task-detail a:where(:not(.wmde-markdown *)) {
   color: #077b95;
   text-decoration: none;
 }
-.task-detail a:hover {
+.task-detail a:hover:where(:not(.wmde-markdown *)) {
   text-decoration: underline;
 }
 .task-detail-close {
@@ -75,7 +76,7 @@
   filter: brightness(0.94);
 }
 .task-confirm-delete,
-.task-confirm-cancel {
+.task-cancel {
   border: 1px solid transparent;
   border-radius: 8px;
   padding: 6px 14px;
@@ -89,12 +90,12 @@
 .task-confirm-delete:hover:not(:disabled) {
   background: #c64743;
 }
-.task-confirm-cancel {
+.task-cancel {
   background: transparent;
   color: #666;
 }
-.task-confirm-cancel:hover:not(:disabled),
-.task-confirm-cancel:focus-visible {
+.task-cancel:hover:not(:disabled),
+.task-cancel:focus-visible {
   border-color: #b0afaf;
 }
 .task-detail-content {
@@ -126,6 +127,18 @@
   min-height: 0;
   grid-template-rows: minmax(0, 1fr);
 }
+.task-detail-memo {
+  display: flex;
+  flex-direction: column;
+  align-self: stretch;
+  min-height: 0;
+  gap: 6px;
+}
+.task-detail-memo-status {
+  flex-shrink: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
 .task-detail-body {
   align-self: stretch;
   min-height: 0;
@@ -133,7 +146,7 @@
   overflow: auto;
   overflow-wrap: anywhere;
 }
-.task-detail-body a {
+.task-detail-body a:where(:not(.wmde-markdown *)) {
   color: #008ee2;
   text-decoration: underline;
 }
@@ -146,22 +159,21 @@
   height: 16px;
   vertical-align: middle;
 }
-.task-detail-body p {
+.task-detail-body p:where(:not(.wmde-markdown *)) {
   margin: 0 0 8px;
 }
-.task-detail-body p:last-child {
+.task-detail-body p:last-child:where(:not(.wmde-markdown *)) {
   margin-bottom: 0;
 }
-.task-detail-body img {
+.task-detail-body img:where(:not(.wmde-markdown *)) {
   max-width: 100%;
   height: auto;
 }
-.task-detail-body table {
+.task-detail-body table:where(:not(.wmde-markdown *)) {
   border-collapse: collapse;
   max-width: 100%;
 }
-.task-detail-body th,
-.task-detail-body td {
+.task-detail-body :is(th, td):where(:not(.wmde-markdown *)) {
   padding: 4px;
   border: 1px solid #d6d6d6;
 }
@@ -199,9 +211,7 @@
 .planner-form label:last-child {
   grid-column: 1 / -1;
 }
-.planner-form input,
-.planner-form select,
-.planner-form textarea {
+.planner-form :is(input, select, textarea):where(:not(.memo-editor *)) {
   width: 100%;
   min-width: 0;
   padding: 5px;
@@ -209,8 +219,40 @@
   border-radius: 3px;
   font: inherit;
 }
-.planner-form button {
+.planner-form button:where(:not(.memo-editor *)) {
   margin-right: 8px;
   padding: 5px 10px;
   cursor: pointer;
 }
+
+.planner-memo {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+  min-width: 0;
+}
+.planner-field-heading {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.wmde-markdown .memo-file-link {
+  color: var(--color-accent-fg);
+  text-decoration: underline;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  cursor: pointer;
+}
+.wmde-markdown .memo-diagram { display: block; margin-block: 8px; }
+.wmde-markdown .katex:has(> math[display="block"]) {
+  display: block;
+  max-inline-size: 100%;
+  overflow-x: auto;
+}
+.wmde-markdown math[display="block"] { padding-block-end: 0.5em; }

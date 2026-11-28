@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { TaskPopover } from "./task-popover";
 import { PlannerFields, type PlannerDraft } from "./planner-form";
+import { readPlannerMemo } from "../lms/planner-memo";
 import {
   deriveNotePatch,
   editDraft,
@@ -21,7 +22,7 @@ export function PlannerEditor({
   actions,
   state,
   courses,
-  saved,
+  finishEditing,
 }: {
   noteId: string;
   anchor: HTMLButtonElement;
@@ -33,7 +34,7 @@ export function PlannerEditor({
   actions: EditActions;
   state: EditState | undefined;
   courses: { id: string; name: string }[];
-  saved: () => void;
+  finishEditing: () => void;
 }) {
   const id = useId(),
     heading = useId(),
@@ -49,6 +50,12 @@ export function PlannerEditor({
       (note) => {
         if (controller.signal.aborted) return;
         if (!cache) update({ base: note, draft: editDraft(note) });
+        else if (cache.draft.details === readPlannerMemo(cache.base.details) && cache.base.details !== note.details) {
+          update({
+            base: { ...cache.base, details: note.details },
+            draft: { ...cache.draft, details: readPlannerMemo(note.details) },
+          });
+        }
         setLoaded(true);
       },
       () => {
@@ -100,14 +107,26 @@ export function PlannerEditor({
       title="개인 할 일 수정"
       close={close}
       footerAction={
-        <button
-          className="planner-submit"
-          type="submit"
-          form={form}
-          disabled={!!disabled}
-        >
-          {state?.saving ? "저장 중" : "저장"}
-        </button>
+        <>
+          <button
+            className="task-cancel"
+            type="button"
+            disabled={state?.saving || state?.uncertain}
+            onClick={() => {
+              if (!guard.current) finishEditing();
+            }}
+          >
+            취소
+          </button>
+          <button
+            className="planner-submit"
+            type="submit"
+            form={form}
+            disabled={!!disabled}
+          >
+            {state?.saving ? "저장 중" : "저장"}
+          </button>
+        </>
       }
       inputFocus
     >
@@ -120,7 +139,7 @@ export function PlannerEditor({
           guard.current = true;
           try {
             const result = await actions.save(cache.base, patch);
-            if (result.status === "saved") saved();
+            if (result.status === "saved") finishEditing();
           } catch {
             setMessage(
               "저장하지 못했습니다. 입력과 현재 저장 상태를 확인해 주세요.",
@@ -130,12 +149,12 @@ export function PlannerEditor({
           }
         }}
       >
-        {loaded && cache ? (
+        {cache ? (
           <PlannerFields
             draft={cache.draft}
             update={(draft) => update({ ...cache, draft })}
             courses={options}
-            disabled={!!state?.saving}
+            disabled={!loaded || !!state?.saving}
             dateRequired={
               cache.base.due.kind === "known" || cache.draft.date !== ""
             }
@@ -144,7 +163,7 @@ export function PlannerEditor({
         ) : (
           <p role="status">{message || "원본을 불러오는 중입니다."}</p>
         )}
-        {loaded && message && <p role="alert">{message}</p>}
+        {cache && message && <p role="alert">{message}</p>}
         {state?.message && <p role="status">{state.message}</p>}
         {unavailableCourse && (
           <p role="alert">현재 선택 학기의 과목이나 공통을 선택해 주세요.</p>
@@ -155,7 +174,7 @@ export function PlannerEditor({
             disabled={state.saving}
             onClick={async () => {
               const result = await actions.recheck(noteId);
-              if (result.status === "saved") saved();
+              if (result.status === "saved") finishEditing();
             }}
           >
             수정 결과 다시 확인
