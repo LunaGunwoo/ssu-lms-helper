@@ -29,6 +29,17 @@ it('derives only changed fields and preserves seconds unless the displayed minut
   const unknown = { ...base, due: { kind: 'unknown' as const, reason: 'missing' as const } };
   expect(deriveNotePatch(unknown, { ...editDraft(unknown), details: 'New' })).toEqual({ details: 'New' });
 });
+it('limits changed titles while accepting long memo edits', () => {
+  const title = '한'.repeat(253) + '😀';
+  const details = '한'.repeat(9996) + '😀\n$';
+  const draft = editDraft(base);
+  expect(deriveNotePatch(base, { ...draft, title, details })).toEqual({ title, details });
+  expect(deriveNotePatch(base, { ...draft, title: '  ' + title + '  ' })).toEqual({ title });
+  expect(() => deriveNotePatch(base, { ...draft, title: title + '자' })).toThrow(RangeError);
+  expect(deriveNotePatch(base, { ...draft, details: details + '\n' })).toEqual({ details: details + '\n' });
+  const longNote = { ...base, details: details + '\n' };
+  expect(deriveNotePatch(longNote, { ...editDraft(longNote), title })).toEqual({ title });
+});
 it('preserves external changes to other fields while updating only the requested field', async () => {
   vi.mocked(getJsonPage).mockResolvedValueOnce({ url: 'https://canvas.ssu.ac.kr/api/v1/planner_notes/1', link: null, data: wire({ ...base, details: 'External' }) });
   vi.mocked(patchPlannerNote).mockResolvedValueOnce(wire({ ...base, title: 'New', details: 'External' }));

@@ -4,7 +4,7 @@ import { browser } from 'wxt/browser';
 import { accountKey } from '../personal/model';
 import { canvasPageUrl, getJsonPage, LmsRequestError, patchPlannerNote } from './client';
 import { getCurrentUser, type CurrentUser } from './current-user';
-import { noteSchema } from './planner';
+import { noteSchema, PLANNER_TITLE_LIMIT } from './planner';
 import { koreaInput } from './planner-create';
 import type { PlannerDraft } from '../ui/planner-form';
 import { readPlannerMemo, toggleMemoTask } from './planner-memo';
@@ -28,7 +28,11 @@ export function editDraft(note: EditableNote): PlannerDraft {
 }
 export function deriveNotePatch(base: EditableNote, draft: PlannerDraft): PlannerNotePatch {
   const original = editDraft(base), patch: PlannerNotePatch = {};
-  if (draft.title.trim() !== original.title) patch.title = draft.title.trim();
+  const title = draft.title.trim();
+  if (draft.title !== original.title && title !== original.title) {
+    if (title.length > PLANNER_TITLE_LIMIT) throw new RangeError('Planner title is too long');
+    patch.title = title;
+  }
   if (draft.details !== original.details) patch.details = draft.details;
   if (draft.courseId !== original.courseId) patch.courseId = draft.courseId || null;
   if (draft.date !== original.date) patch.todoDate = koreaInput(draft.date);
@@ -120,6 +124,8 @@ export function startPlannerEditing(user: CurrentUser, signal: AbortSignal, publ
     async read(id: string, localSignal: AbortSignal) { await initialized; if (!ready) throw new Error('STORAGE_FAILED'); try { return await read(id, localSignal); } catch (error) { if (!signal.aborted && !localSignal.aborted) failure(error, id, !!states[id]?.uncertain); throw error; } },
     async save(base: EditableNote, input: PlannerNotePatch, validate?: () => void): Promise<EditResult> {
       const patch = patchSchema.parse(input);
+      if (patch.title !== undefined && patch.title.length > PLANNER_TITLE_LIMIT)
+        throw new RangeError('Planner title is too long');
       if (Object.keys(patch).length) return persist(base.id, patch, validate);
       await initialized;
       return ready && !signal.aborted && !states[base.id]?.saving && !states[base.id]?.uncertain

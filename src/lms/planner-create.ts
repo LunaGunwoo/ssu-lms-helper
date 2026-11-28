@@ -4,7 +4,7 @@ import { browser } from 'wxt/browser';
 import { accountKey } from '../personal/model';
 import { getJson, LmsRequestError, requestPlannerNote } from './client';
 import { getCurrentUser, type CurrentUser } from './current-user';
-import { getPlannerNotes, noteSchema, type PlannerNote } from './planner';
+import { getPlannerNotes, noteSchema, PLANNER_TITLE_LIMIT, type PlannerNote } from './planner';
 
 export const plannerInputSchema = z.strictObject({ title: z.string().trim().min(1), details: z.string(), todoDate: z.iso.datetime(), courseId: z.string().regex(/^[1-9]\d*$/).nullable() });
 export type PlannerNoteInput = z.infer<typeof plannerInputSchema>;
@@ -73,6 +73,7 @@ export function startPlannerCreation(user: CurrentUser, signal: AbortSignal, pub
     async submit(input: PlannerNoteInput, retry = false, validateContext: () => void = () => {}): Promise<boolean> {
       if (!state.ready || state.saving || signal.aborted || state.unresolved.length && (!retry || !state.reviewed || state.unresolved.some(r => r.noteId))) return false;
       const parsed = plannerInputSchema.parse(input);
+      if (parsed.title.length > PLANNER_TITLE_LIMIT) throw new RangeError('Planner title is too long');
       state.saving = true; state.message = ''; lock(true); emit();
       let sent = false;
       const record: Journal = { requestId: crypto.randomUUID(), account, input: parsed, stage: 'sending' };

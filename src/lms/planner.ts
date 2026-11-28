@@ -5,6 +5,8 @@ import { getCurrentUser, type CurrentUser } from './current-user';
 import { dateSchema } from './values';
 import type { CollectionReport } from './report';
 
+export const PLANNER_TITLE_LIMIT = 255;
+
 export const noteSchema = z.object({
   id: lmsIdSchema,
   user_id: lmsIdSchema,

@@ -239,6 +239,8 @@
   gap: 8px;
   flex-wrap: wrap;
 }
+.planner-field-length { color: #666; }
+.planner-field-length[data-over-limit] { color: #b42318; }
 .wmde-markdown .memo-file-link {
   color: var(--color-accent-fg);
   text-decoration: underline;

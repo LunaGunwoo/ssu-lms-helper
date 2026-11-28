@@ -1,6 +1,7 @@
 import { useId, useRef, useState } from "react";
 import { TaskPopover } from "./task-popover";
 import { PlannerMemoEditor } from "./planner-memo-editor";
+import { PLANNER_TITLE_LIMIT } from "../lms/planner";
 import {
   koreaInput,
   koreaToday,
@@ -52,6 +53,7 @@ export function PlannerForm({
   const [error, setError] = useState("");
   const missingCourse =
     !!draft.courseId && !courses.some((c) => c.id === draft.courseId);
+  const overLength = draft.title.trim().length > PLANNER_TITLE_LIMIT;
   return (
     <TaskPopover
       anchor={anchor}
@@ -70,6 +72,7 @@ export function PlannerForm({
             !state.ready ||
             state.saving ||
             missingCourse ||
+            overLength ||
             (state.unresolved.length > 0 &&
               (!state.reviewed || state.unresolved.some((r) => r.noteId)))
           }
@@ -88,7 +91,7 @@ export function PlannerForm({
         className="planner-form"
         onSubmit={async (event) => {
           event.preventDefault();
-          if (guard.current || state.saving || missingCourse) return;
+          if (guard.current || state.saving || missingCourse || overLength) return;
           guard.current = true;
           setError("");
           try {
@@ -138,6 +141,14 @@ export function PlannerForm({
   );
 }
 
+function FieldLength({ id, length, limit }: { id: string; length: number; limit: number }) {
+  const excess = length - limit;
+  return <small id={id} className="planner-field-length" data-over-limit={excess > 0 || undefined}>
+    {length.toLocaleString("ko-KR")} / {limit.toLocaleString("ko-KR")}
+    {excess > 0 && ` (${excess.toLocaleString("ko-KR")}자 초과)`}
+  </small>;
+}
+
 export function PlannerFields({
   draft,
   update,
@@ -153,15 +164,23 @@ export function PlannerFields({
   dateRequired?: boolean;
   courseLocked?: boolean;
 }) {
+  const titleId = useId();
   const memoId = useId();
+  const titleLength = draft.title.trim().length;
   const missingCourse =
     !!draft.courseId && !courses.some((c) => c.id === draft.courseId);
   return (
     <fieldset disabled={disabled}>
       <label>
-        제목
+        <span className="planner-field-heading">
+          <span id={titleId}>제목</span>
+          <FieldLength id={titleId + "-count"} length={titleLength} limit={PLANNER_TITLE_LIMIT} />
+        </span>
         <input
           required
+          aria-labelledby={titleId}
+          aria-describedby={titleId + "-count"}
+          aria-invalid={titleLength > PLANNER_TITLE_LIMIT}
           value={draft.title}
           onChange={(e) => update({ ...draft, title: e.target.value })}
         />

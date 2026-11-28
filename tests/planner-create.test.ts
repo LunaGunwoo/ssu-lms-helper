@@ -57,6 +57,14 @@ it('recovers a shorter saved memo by Note ID without locking future creation', a
   expect(storage.remove).toHaveBeenCalledWith(expect.stringMatching(/^plannerCreate:/));
   expect(state.memoRecovery).toEqual({});
 });
+it('validates the trimmed title at the creation boundary', async () => {
+  const api = start(); await ready();
+  const title = '한'.repeat(253) + '😀';
+  await expect(api.submit({ ...input, title: title + '자' })).rejects.toThrow(RangeError);
+  expect(requestPlannerNote).not.toHaveBeenCalled();
+  expect(await api.submit({ ...input, title: '  ' + title + '  ' })).toBe(true);
+  expect(requestPlannerNote).toHaveBeenCalledWith({ ...input, title }, controller.signal);
+});
 it('rechecks the selected course after asynchronous preparation and rejects a stale selection before POST', async () => {
   const api = start(); await ready(); const validate = vi.fn().mockImplementationOnce(() => {}).mockImplementationOnce(() => { throw new Error('COURSE_CHANGED'); });
   expect(await api.submit(input, false, validate)).toBe(false);
