@@ -1,6 +1,6 @@
 import {preparePlannerJournal} from '../src/lms/planner-journal';
 import { startPlannerRestore, type RestoreActions } from '../src/lms/planner-restore';
-import { startTrash } from "../src/lms/trash";
+import { readArchivedMemo, readStoredArchive, startTrash, type LegacyArchiveCache } from "../src/lms/trash";
 import {
   startPlannerDeletion,
   type DeleteActions,
@@ -46,6 +46,7 @@ import { createVideoResolver } from "../src/lms/video-links";
 import { startPlannerSession } from "../src/lms/planner-session";
 import { createTaskChecks, hasSavingChecks } from "../src/ui/task-checks";
 import { startPersonalSession } from "../src/personal/session";
+import { sourceKey } from "../src/personal/model";
 import { initializeDebugLogging } from "../src/debug-settings";
 
 export default defineContentScript({
@@ -73,6 +74,8 @@ export default defineContentScript({
     let restoring: ReturnType<typeof startPlannerRestore> | undefined;
     const restoreActions: RestoreActions = {restore: async e => {await restoring?.restore(e);}, recheck: async e => {await restoring?.recheck(e);}, connect: async (e,id) => {await restoring?.connect(e,id);}, retry: async e => {await restoring?.retry(e);}};
     let trash: ReturnType<typeof startTrash> | undefined;
+    const legacyArchives: LegacyArchiveCache = new Map();
+    let legacyArchiveAccount: string | undefined;
     const deleteActions: DeleteActions = {
       async remove(id) {
         if (
@@ -219,6 +222,8 @@ export default defineContentScript({
     );
     const failAll = () => {
       detailUser = undefined;
+      legacyArchives.clear();
+      legacyArchiveAccount = undefined;
       stopCollection();
       session?.abort();
       clearPersonal();
@@ -229,21 +234,37 @@ export default defineContentScript({
       );
     };
     const loadDetail: DetailLoader = async (row, signal) => {
+      const user = detailUser;
       if (
         ctx.isInvalid ||
-        !detailUser ||
+        !user ||
         !session ||
-        session.signal.aborted ||
-        row.type !== "과제"
+        session.signal.aborted
       )
         throw new LmsRequestError("ACCOUNT_CHANGED");
       const requestSignal = AbortSignal.any([signal, session.signal]);
-      const match = /^assignment:([1-9]\d*):([1-9]\d*)$/.exec(row.key);
-      if (!match || (row.courseId && row.courseId !== match[1]))
-        throw new LmsRequestError("INVALID_RESPONSE");
       try {
+        if (row.type === "개인" && row.archiveMutationId) {
+          const entity = /^archive:(planner:[1-9]\d*)$/.exec(row.key)?.[1];
+          if (!entity || !row.archiveVersion) throw new LmsRequestError("INVALID_RESPONSE");
+          const key = sourceKey(entity);
+          const archive = await readStoredArchive(key, user.id, requestSignal, {
+            schemaVersion: row.archiveVersion,
+            mutationId: row.archiveMutationId,
+          });
+          if (!archive) throw new LmsRequestError("INVALID_RESPONSE");
+          const details = await readArchivedMemo(key, archive, user.id, requestSignal);
+          const actual = await getCurrentUser(requestSignal);
+          requestSignal.throwIfAborted();
+          if (actual.id !== user.id || actual.loginId !== user.loginId)
+            throw new LmsRequestError("ACCOUNT_CHANGED");
+          return { title: row.title, due: row.due, body: { kind: "text", value: details } };
+        }
+        const match = /^assignment:([1-9]\d*):([1-9]\d*)$/.exec(row.key);
+        if (row.type !== "과제" || !match || (row.courseId && row.courseId !== match[1]))
+          throw new LmsRequestError("INVALID_RESPONSE");
         return await getAssignmentDetail(
-          detailUser,
+          user,
           match[1]!,
           match[2]!,
           requestSignal,
@@ -584,6 +605,10 @@ export default defineContentScript({
               );
           });
           state.plannerAccount = user.id + ":" + user.loginId;
+          if (legacyArchiveAccount !== state.plannerAccount) {
+            legacyArchives.clear();
+            legacyArchiveAccount = state.plannerAccount;
+          }
           const ownerPlanner = planner;
           preparePlannerJournal(signal);
           trash = startTrash(
@@ -596,6 +621,7 @@ export default defineContentScript({
               }
             },
             failAll,
+            legacyArchives,
           );
           restoring = startPlannerRestore(user, signal, restorations => {if (!signal.aborted) {state = {...state, restorations}; trash?.setRestoring(Object.entries(restorations).filter(([,r])=>r.saving || r.uncertain).map(([e])=>e)); paint();}}, note => ownerPlanner.accept(note, true), entity => {if (entity) trash?.removeRestored(entity);}, failAll);
           deleting = startPlannerDeletion(
@@ -733,6 +759,8 @@ export default defineContentScript({
       syncCourseTitles(dashboard ? current : null);
       if (initialized && !dashboard) {
         initialized = false;
+        legacyArchives.clear();
+        legacyArchiveAccount = undefined;
         stopCollection();
         session?.abort();
         clearPersonal();

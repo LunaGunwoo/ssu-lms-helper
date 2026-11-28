@@ -3,12 +3,16 @@ import { z } from 'zod';
 import { browser } from 'wxt/browser';
 import { accountKey, sourceKey } from '../personal/model';
 import { bindingSchema, plannerEntities, withPlannerLock } from './planner-binding';
-import { archiveSchema, lifecycleSchema, trashExpiry } from './trash';
+import {
+    archiveSchema, finishArchiveCleanup, lifecycleSchema, readArchivedMemo,
+    readStoredArchive, summarizeArchive, trashExpiry,
+} from './trash';
 import { getCurrentUser, type CurrentUser } from './current-user';
 import { getPlannerNotes, readNoteBaseline, overrideSchema, noteSchema, setPlannerNoteCompletion, type PlannerNote } from './planner';
-import { deleteExpiredArchive, getJson, LmsRequestError, requestPlannerArchive, requestPlannerNote, requestPlannerNoteOverride, requestTrashCollection } from './client';
+import { getJson, LmsRequestError, requestPlannerArchive, requestPlannerNote, requestPlannerNoteOverride, requestTrashCollection } from './client';
 const journalSchema = z.object({ account: z.string(), entityId: z.string(), requestId: z.uuid(), archive: archiveSchema,
-    deletedAt: z.string(), expiresAt: z.string(), baseline: z.array(z.string()), sent: z.boolean(), noteId: z.string().optional(), common: z.boolean(), phase: z.enum(["created", "completed", "active"]).optional() });
+    archivedDetails: z.string().optional(), deletedAt: z.string(), expiresAt: z.string(), baseline: z.array(z.string()), sent: z.boolean(), noteId: z.string().optional(), common: z.boolean(), phase: z.enum(["created", "completed", "active"]).optional() })
+    .refine(r => r.archive.schemaVersion !== 2 || r.archivedDetails !== undefined);
 type Journal = z.infer<typeof journalSchema>;
 export type RestoreState = {
     noteId?: string;
@@ -43,8 +47,6 @@ export function startPlannerRestore(user: CurrentUser, signal: AbortSignal, publ
     const read = async (entity: string, area: 'archives' | 'lifecycle' | 'binding' | 'manual') => {
         const result = await requestPlannerArchive(sourceKey(entity), area, 'GET', signal);
         signal.throwIfAborted();
-        if (new TextEncoder().encode(JSON.stringify(result)).length > 128 * 1024)
-            throw new LmsRequestError('INVALID_RESPONSE');
         return result === null ? null : envelope.parse(result).data;
     };
     const write = async (r: Journal, area: 'binding' | 'lifecycle', value: unknown) => {
@@ -57,27 +59,35 @@ export function startPlannerRestore(user: CurrentUser, signal: AbortSignal, publ
     const binding = (r: Journal, stage: 'restoring' | 'active') => ({ schemaVersion: 1, mutationId: r.requestId, updatedAt: new Date().toISOString(), value: {
             entityId: r.entityId, plannerNoteId: r.noteId ?? null, previousPlannerNoteId: r.archive.value.id, archiveMutationId: r.archive.mutationId, stage
         } });
-    const life = (r: Journal, value: 'restoring' | 'active') => ({ schemaVersion: 1, mutationId: r.requestId, updatedAt: new Date().toISOString(), value, deletedAt: r.deletedAt, expiresAt: r.expiresAt });
+    const life = (r: Journal, value: 'restoring' | 'active') => ({
+        schemaVersion: 1 as const, mutationId: r.requestId, updatedAt: new Date().toISOString(),
+        value, deletedAt: r.deletedAt, expiresAt: r.expiresAt,
+        ...(r.archive.schemaVersion === 3 ? { archive: summarizeArchive(r.archive) } : {}),
+    });
     const ownership = async (r: Journal) => {
         const metadata = z.object({binding:bindingSchema,lifecycle:lifecycleSchema}).parse(await read(r.entityId, 'manual'));
         const b = metadata.binding, l = metadata.lifecycle;
-        if (b.value.entityId !== r.entityId || b.value.archiveMutationId !== r.archive.mutationId || (r.noteId && b.value.plannerNoteId && r.noteId !== b.value.plannerNoteId) || b.mutationId !== r.requestId || l.mutationId !== r.requestId || !['restoring', 'active'].includes(l.value))
+        if (b.value.entityId !== r.entityId || b.value.archiveMutationId !== r.archive.mutationId || (r.noteId && b.value.plannerNoteId && r.noteId !== b.value.plannerNoteId) || b.mutationId !== r.requestId || l.mutationId !== r.requestId || !['restoring', 'active'].includes(l.value) ||
+            (r.archive.schemaVersion === 3 && !l.archiveCleaned && l.archive?.mutationId !== r.archive.mutationId))
             throw new LmsRequestError('STORAGE_CONFLICT');
         return metadata;
     };
     const clear = async (r: Journal) => { await browser.storage.local.remove(key(r.entityId)); pending.delete(r.entityId); };
     const finish = async (r: Journal, fresh?: PlannerNote) => {
         let note = fresh;
-        let completed = false;
+        let active: z.infer<typeof lifecycleSchema> | undefined;
         if (!note) {
             const metadata = await ownership(r);
-            completed = metadata.lifecycle.value === 'active';
+            if (metadata.lifecycle.value === 'active') active = metadata.lifecycle;
             const result = await getPlannerNotes(user, signal);
             await verify();
             note = result.items.find(n => n.id === r.noteId);
         }
         if (!note || note.markedComplete === null) throw new LmsRequestError('INVALID_RESPONSE');
-        if (!completed && note.markedComplete !== r.archive.value.markedComplete) {
+        if (!active && (fresh || r.archive.schemaVersion !== 1) &&
+            note.details !== (r.archivedDetails ?? r.archive.value.details))
+            throw new LmsRequestError('INVALID_RESPONSE');
+        if (!active && note.markedComplete !== r.archive.value.markedComplete) {
             if (fresh) {
                 const rawOverride = await requestPlannerNoteOverride(null, note.id, r.archive.value.markedComplete, false, signal);
                 const type = z.object({plannable_type:z.string()}).parse(rawOverride).plannable_type;
@@ -87,27 +97,18 @@ export function startPlannerRestore(user: CurrentUser, signal: AbortSignal, publ
                 note = {...note, markedComplete:saved.marked_complete, override:{id:saved.id,dismissed:saved.dismissed}};
             } else note = await setPlannerNoteCompletion(user, note, r.archive.value.markedComplete, signal);
         }
-        if (!completed) {
+        if (!active) {
         r.phase = 'completed'; await persist(r);
         if (!fresh) await verify();
         await ownership(r);
         await write(r, 'binding', binding(r, 'active'));
-        await write(r, 'lifecycle', life(r, 'active'));
+        active = life(r, 'active');
+        await write(r, 'lifecycle', active);
         }
         r.phase = "active"; await persist(r);
 
-        const a = await read(r.entityId, 'archives');
-        if (a !== null) {
-            if (archiveSchema.parse(a).mutationId !== r.archive.mutationId)
-                throw new LmsRequestError('STORAGE_CONFLICT');
-            try {
-                const removed = archiveSchema.parse(envelope.parse(await deleteExpiredArchive(sourceKey(r.entityId), signal)).data);
-                if (removed.mutationId !== r.archive.mutationId) throw new LmsRequestError('INVALID_RESPONSE');
-            } catch (error) {
-                await verify();
-                if (await read(r.entityId, 'archives') !== null) throw error;
-            }
-        }
+        if (!active.archiveCleaned)
+            await finishArchiveCleanup(sourceKey(r.entityId), active, r.archive, user.id, signal, verify);
         await verify();
         accept(note);
         restored(r.entityId);
@@ -125,6 +126,10 @@ export function startPlannerRestore(user: CurrentUser, signal: AbortSignal, publ
         }
     };
     const send = async (r: Journal, prepared = false) => {
+        const v = r.archive.value;
+        const details = r.archivedDetails ?? v.details;
+        if (v.due.kind !== 'known' || details === null)
+            throw new LmsRequestError('INVALID_RESPONSE');
         if (!prepared) {
         const existing = lifecycleSchema.parse(await read(r.entityId, 'lifecycle'));
         if (!(existing.value === 'deleted' && existing.mutationId === r.archive.mutationId) && !(existing.value === 'restoring' && existing.mutationId === r.requestId))
@@ -137,10 +142,7 @@ export function startPlannerRestore(user: CurrentUser, signal: AbortSignal, publ
         await verify();
         r.sent = true;
         await persist(r);
-        const v = r.archive.value;
-        if (v.due.kind !== 'known')
-            throw new LmsRequestError('INVALID_RESPONSE');
-        const raw = await requestPlannerNote({ title: v.title, details: v.details, todoDate: v.due.at, courseId: r.common ? null : v.courseId,
+        const raw = await requestPlannerNote({ title: v.title, details, todoDate: v.due.at, courseId: r.common ? null : v.courseId,
             ...(!r.common && v.linkedObjectType && v.linkedObjectId ? { linkedObjectType: v.linkedObjectType, linkedObjectId: v.linkedObjectId } : {}) }, signal);
         const note = noteSchema.parse(raw);
         if (note.userId !== user.id)
@@ -201,7 +203,8 @@ export function startPlannerRestore(user: CurrentUser, signal: AbortSignal, publ
         const resolve = plannerEntities(await requestTrashCollection('manual', signal));
         const items: PlannerNote[] = [];
         for (const note of result.items)
-            if (!r.baseline.includes(note.id) && note.id !== r.archive.value.id && resolve(note.id) === `planner:${note.id}`)
+            if (!r.baseline.includes(note.id) && note.id !== r.archive.value.id && resolve(note.id) === `planner:${note.id}` &&
+                (r.archive.schemaVersion === 1 || note.details === (r.archivedDetails ?? r.archive.value.details)))
                 items.push(note);
         await verify();
         return items;
@@ -210,12 +213,15 @@ export function startPlannerRestore(user: CurrentUser, signal: AbortSignal, publ
         restore: (entity: string) => run(entity, async () => {
             if (pending.has(entity))
                 throw new LmsRequestError('INVALID_RESPONSE');
-            const archive = archiveSchema.parse(await read(entity, 'archives')), l = z.object({lifecycle:lifecycleSchema}).parse(await read(entity, 'manual')).lifecycle;
-            if (archive.value.userId !== user.id) throw new LmsRequestError('ACCOUNT_CHANGED');
-            if (archive.value.entityId !== entity || archive.mutationId !== l.mutationId || l.value !== 'deleted')
+            const l = z.object({lifecycle:lifecycleSchema}).parse(await read(entity, 'manual')).lifecycle;
+            if (l.value !== 'deleted' || (l.archive && l.archive.mutationId !== l.mutationId))
                 throw new LmsRequestError('INVALID_RESPONSE');
             const deletedAt = l.deletedAt ?? l.updatedAt, expiresAt = l.expiresAt ?? trashExpiry(deletedAt);
             if (expiresAt !== trashExpiry(deletedAt) || Date.parse(expiresAt) <= Date.now())
+                throw new LmsRequestError('INVALID_RESPONSE');
+            const archive = await readStoredArchive(sourceKey(entity), user.id, signal,
+                l.archive ? { schemaVersion: 3, mutationId: l.archive.mutationId } : undefined);
+            if (!archive || archive.value.entityId !== entity || archive.mutationId !== l.mutationId)
                 throw new LmsRequestError('INVALID_RESPONSE');
             if (archive.value.due.kind !== 'known')
                 throw new Error('NO_DATE');
@@ -236,7 +242,11 @@ export function startPlannerRestore(user: CurrentUser, signal: AbortSignal, publ
                     else
                         throw error;
                 }
-            const r: Journal = { account, entityId: entity, requestId: crypto.randomUUID(), archive, deletedAt, expiresAt, baseline: baseline.map(n => n.id), sent: false, common };
+            const archivedDetails = archive.schemaVersion === 2
+                ? await readArchivedMemo(sourceKey(entity), archive, user.id, signal)
+                : undefined;
+            const r: Journal = { account, entityId: entity, requestId: crypto.randomUUID(), archive, deletedAt, expiresAt, baseline: baseline.map(n => n.id), sent: false, common,
+                ...(archivedDetails === undefined ? {} : { archivedDetails }) };
             await verify();
             await persist(r);
             await send(r, true);

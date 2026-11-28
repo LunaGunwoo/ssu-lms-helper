@@ -8,6 +8,8 @@ import {
   getJsonPage,
   LmsRequestError,
   requestPlannerArchive,
+  requestPlannerArchiveBody,
+  requestPlannerArchiveRecord,
   requestTrashCollection,
 } from "./client";
 import { getCurrentUser, type CurrentUser } from "./current-user";
@@ -29,23 +31,116 @@ const dueSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("known"), at: iso }),
   z.object({ kind: z.literal("none") }),
 ]);
-export const archiveSchema = z.object({
-  schemaVersion: z.literal(1),
+const archiveHeader = z.object({
   mutationId: z.uuid(),
   updatedAt: iso,
-  value: z.object({
-    entityId: z.string().regex(/^planner:[1-9]\d*$/),
-    id: z.string().regex(/^[1-9]\d*$/),
-    userId: z.string(),
-    title: z.string().min(1),
-    details: z.string(),
-    courseId: z.string().regex(/^[1-9]\d*$/).nullable(),
-    due: dueSchema,
-    markedComplete: z.boolean(),
-    linkedObjectType: z.enum(["announcement", "assignment", "discussion_topic", "wiki_page", "quiz"]).nullish(),
-    linkedObjectId: z.union([z.string().regex(/^[1-9]\d*$/), z.number().int().positive().transform(String)]).nullish(),
-  }),
 });
+const archiveValue = z.object({
+  entityId: z.string().regex(/^planner:[1-9]\d*$/),
+  id: z.string().regex(/^[1-9]\d*$/),
+  userId: z.string(),
+  title: z.string().min(1),
+  courseId: z.string().regex(/^[1-9]\d*$/).nullable(),
+  due: dueSchema,
+  markedComplete: z.boolean(),
+  linkedObjectType: z.enum(["announcement", "assignment", "discussion_topic", "wiki_page", "quiz"]).nullish(),
+  linkedObjectId: z.union([z.string().regex(/^[1-9]\d*$/), z.number().int().positive().transform(String)]).nullish(),
+});
+export const archiveSchema = z.discriminatedUnion("schemaVersion", [
+  archiveHeader.extend({ schemaVersion: z.literal(1), value: archiveValue.extend({ details: z.string() }) }),
+  archiveHeader.extend({ schemaVersion: z.literal(2), value: archiveValue.extend({ details: z.null() }) }),
+  archiveHeader.extend({ schemaVersion: z.literal(3), value: archiveValue.extend({ details: z.string() }) }),
+]);
+type Archive = z.infer<typeof archiveSchema>;
+type ArchiveLocation = Pick<Archive, "schemaVersion" | "mutationId">;
+const summarySchema = archiveValue.omit({ linkedObjectType: true, linkedObjectId: true });
+const archiveReference = z.object({ mutationId: z.uuid(), summary: summarySchema });
+export function summarizeArchive(archive: Archive) {
+  return { mutationId: archive.mutationId, summary: summarySchema.parse(archive.value) };
+}
+const archiveBodySchema = z.object({ userId: z.string(), mutationId: z.uuid(), details: z.string() });
+
+async function readArchiveBody(key: string, mutationId: string, userId: string, signal: AbortSignal) {
+  const response = await requestPlannerArchiveBody(key, mutationId, "GET", signal);
+  const body = archiveBodySchema.parse(envelope.parse(response).data);
+  if (body.userId !== userId) throw new LmsRequestError("ACCOUNT_CHANGED");
+  if (body.mutationId !== mutationId) throw new LmsRequestError("INVALID_RESPONSE");
+  return body.details;
+}
+
+export async function readStoredArchive(
+  key: string,
+  userId: string,
+  signal: AbortSignal,
+  location?: ArchiveLocation,
+) {
+  const recorded = location?.schemaVersion === 3;
+  const response = recorded
+    ? await requestPlannerArchiveRecord("archive_records", key, location.mutationId, "GET", signal)
+    : await requestPlannerArchive(key, "archives", "GET", signal);
+  if (response === null) return null;
+  const archive = archiveSchema.parse(envelope.parse(response).data);
+  if (archive.value.userId !== userId) throw new LmsRequestError("ACCOUNT_CHANGED");
+  if (sourceKey(archive.value.entityId) !== key)
+    throw new LmsRequestError("INVALID_RESPONSE");
+  if (
+    (archive.schemaVersion === 3) !== recorded ||
+    (location && (archive.schemaVersion !== location.schemaVersion || archive.mutationId !== location.mutationId))
+  ) throw new LmsRequestError("STORAGE_CONFLICT");
+  return archive;
+}
+
+export async function readArchivedMemo(key: string, archive: Archive, userId: string, signal: AbortSignal) {
+  return archive.schemaVersion === 2
+    ? readArchiveBody(key, archive.mutationId, userId, signal)
+    : archive.value.details;
+}
+
+async function removeConfirmed(
+  remove: () => Promise<unknown>,
+  validate: (data: unknown) => void,
+  read: () => Promise<unknown>,
+) {
+  try {
+    validate(envelope.parse(await remove()).data);
+  } catch (error) {
+    if (error instanceof LmsRequestError && error.code === "ACCOUNT_CHANGED") throw error;
+    if (await read() !== null) throw error;
+  }
+}
+
+export async function removeStoredArchive(key: string, location: ArchiveLocation, userId: string, signal: AbortSignal) {
+  const read = () => readStoredArchive(key, userId, signal, location);
+  if (location.schemaVersion !== 3) {
+    // Legacy headers share a mutable key. Check their mutation before removing either value.
+    const header = await read();
+    if (location.schemaVersion === 2) {
+      await removeConfirmed(
+        () => requestPlannerArchiveBody(key, location.mutationId, "DELETE", signal),
+        (data) => {
+          const body = archiveBodySchema.parse(data);
+          if (body.userId !== userId) throw new LmsRequestError("ACCOUNT_CHANGED");
+          if (body.mutationId !== location.mutationId) throw new LmsRequestError("STORAGE_CONFLICT");
+        },
+        () => requestPlannerArchiveBody(key, location.mutationId, "GET", signal),
+      );
+    }
+    if (header === null) return;
+  }
+  await removeConfirmed(
+    () => location.schemaVersion === 3
+      ? requestPlannerArchiveRecord("archive_records", key, location.mutationId, "DELETE", signal)
+      : deleteExpiredArchive(key, signal),
+    (data) => {
+      const archive = archiveSchema.parse(data);
+      if (archive.value.userId !== userId) throw new LmsRequestError("ACCOUNT_CHANGED");
+      if (sourceKey(archive.value.entityId) !== key ||
+          archive.mutationId !== location.mutationId || archive.schemaVersion !== location.schemaVersion)
+        throw new LmsRequestError("STORAGE_CONFLICT");
+    },
+    read,
+  );
+}
 export const lifecycleSchema = z.object({
   schemaVersion: z.literal(1),
   mutationId: z.uuid(),
@@ -53,8 +148,48 @@ export const lifecycleSchema = z.object({
   value: z.enum(["active", "deleting", "deleted", "restoring", "expired"]),
   deletedAt: iso.optional(),
   expiresAt: iso.optional(),
+  archive: archiveReference.optional(),
+  archiveCleaned: z.literal(true).optional(),
 });
-export type TrashItem = z.infer<typeof archiveSchema>["value"] & {
+export type ArchiveLifecycle = z.infer<typeof lifecycleSchema>;
+export const archiveMetadata = z.object({
+  lifecycle: lifecycleSchema.optional(),
+  binding: bindingSchema.optional(),
+});
+
+export async function writeArchiveLifecycle(key: string, lifecycle: ArchiveLifecycle, signal: AbortSignal) {
+  const value = lifecycleSchema.parse(lifecycle);
+  const saved = envelope.parse(await requestPlannerArchive(key, "lifecycle", "PUT", signal, value)).data;
+  if (JSON.stringify(lifecycleSchema.parse(saved)) !== JSON.stringify(value))
+    throw new LmsRequestError("INVALID_RESPONSE");
+  return value;
+}
+
+export async function finishArchiveCleanup(
+  key: string,
+  lifecycle: ArchiveLifecycle,
+  location: ArchiveLocation,
+  userId: string,
+  signal: AbortSignal,
+  verify: () => Promise<void>,
+) {
+  await verify();
+  await removeStoredArchive(key, location, userId, signal);
+  await verify();
+  const response = await requestPlannerArchive(key, "lifecycle", "GET", signal);
+  const current = lifecycleSchema.parse(envelope.parse(response).data);
+  if (current.mutationId !== lifecycle.mutationId || current.value !== lifecycle.value ||
+      current.archive?.mutationId !== lifecycle.archive?.mutationId)
+    throw new LmsRequestError("STORAGE_CONFLICT");
+  const { archive: _, ...marker } = current;
+  if (!current.archiveCleaned)
+    await writeArchiveLifecycle(key, { ...marker, archiveCleaned: true }, signal);
+}
+
+export type TrashItem = z.infer<typeof summarySchema> & {
+  details: string | null;
+  archiveMutationId?: string;
+  archiveVersion?: 2 | 3;
   deletedAt: string;
   expiresAt: string;
   restoring?: boolean;
@@ -64,29 +199,27 @@ export type TrashReport = {
   items: TrashItem[];
   pending: number;
 };
+export type LegacyArchiveCache = Map<string, { mutationId: string; archive: Archive | null }>;
 function decode(
   key: string,
-  a: unknown,
-  l: unknown,
+  reference: z.infer<typeof archiveReference>,
+  lifecycle: ArchiveLifecycle,
   user: CurrentUser,
-  binding?: unknown,
+  b: z.infer<typeof bindingSchema> | undefined,
+  schemaVersion: ArchiveLocation["schemaVersion"],
+  details: string | null,
 ): TrashItem | null {
-  if (new TextEncoder().encode(JSON.stringify(a)).length > 128 * 1024)
-    throw new LmsRequestError("INVALID_RESPONSE");
-  const archive = archiveSchema.parse(a),
-    lifecycle = lifecycleSchema.parse(l),
-    value = archive.value;
+  const { summary: value, mutationId } = reference;
   if (value.userId !== user.id) throw new LmsRequestError("ACCOUNT_CHANGED");
   if (
     !/^planner:[1-9]\d*$/.test(value.entityId) ||
     sourceKey(value.entityId) !== key
   )
     throw new LmsRequestError("INVALID_RESPONSE");
-  const b = binding === undefined ? null : bindingSchema.parse(binding);
-  const restoring = lifecycle.value === "restoring" && b?.mutationId === lifecycle.mutationId && b.value.archiveMutationId === archive.mutationId && b.value.entityId === value.entityId;
+  const restoring = lifecycle.value === "restoring" && b?.mutationId === lifecycle.mutationId && b.value.archiveMutationId === mutationId && b.value.entityId === value.entityId;
   if (value.entityId !== `planner:${value.id}` && (!b || b.value.entityId !== value.entityId || b.value.plannerNoteId !== value.id && b.value.previousPlannerNoteId !== value.id)) throw new LmsRequestError("INVALID_RESPONSE");
   if (!restoring && (
-    lifecycle.mutationId !== archive.mutationId ||
+    lifecycle.mutationId !== mutationId ||
     !["deleted", "expired"].includes(lifecycle.value)
   ))
     return null;
@@ -94,13 +227,21 @@ function decode(
     expiresAt = lifecycle.expiresAt ?? trashExpiry(deletedAt);
   if (expiresAt !== trashExpiry(deletedAt))
     throw new LmsRequestError("INVALID_RESPONSE");
-  return { ...value, deletedAt, expiresAt, ...(restoring ? {restoring: true} : {}) };
+  return {
+    ...value,
+    details,
+    deletedAt,
+    expiresAt,
+    ...(schemaVersion === 1 ? {} : { archiveMutationId: mutationId, archiveVersion: schemaVersion }),
+    ...(restoring ? { restoring: true } : {}),
+  };
 }
 export function startTrash(
   user: CurrentUser,
   signal: AbortSignal,
   publish: (report: TrashReport) => void,
   fatal: () => void,
+  legacyRecords: LegacyArchiveCache = new Map(),
 ) {
   let report: TrashReport = { status: "loading", items: [], pending: 0 },
     running = false,
@@ -120,8 +261,8 @@ export function startTrash(
         items: report.items.filter((i) => restoring.has(i.entityId) || i.restoring || Date.parse(i.expiresAt) > Date.now()),
       });
   };
-  const readArea = async (area: "archives" | "manual") => {
-    const result = await requestTrashCollection(area, signal);
+  const readManual = async () => {
+    const result = await requestTrashCollection("manual", signal);
     if (result === null) return {};
     if (
       new TextEncoder().encode(JSON.stringify(result)).length >
@@ -130,16 +271,28 @@ export function startTrash(
       throw new LmsRequestError("INVALID_RESPONSE");
     return z.record(z.string(), z.unknown()).parse(envelope.parse(result).data);
   };
-  const purge = async (key: string) => withPlannerLock(user.id + ":" + key, async () => {
+  const purge = async (key: string, expected: ArchiveLifecycle) => withPlannerLock(user.id + ":" + key, async () => {
     await verify();
-    const a = await requestPlannerArchive(key, "archives", "GET", signal);
-    if (a === null) return;
-    const l = await requestPlannerArchive(key, "lifecycle", "GET", signal);
-    const archive = envelope.parse(a).data,
-      lifecycle = lifecycleSchema.parse(envelope.parse(l).data);
-    const binding = await requestPlannerArchive(key, "binding", "GET", signal);
-    await verify();
-    const item = decode(key, archive, lifecycle, user, binding === null ? undefined : envelope.parse(binding).data);
+    const remote = await requestPlannerArchive(key, "manual", "GET", signal);
+    if (remote === null) return;
+    const { lifecycle, binding } = archiveMetadata.parse(envelope.parse(remote).data);
+    if (!lifecycle || lifecycle.mutationId !== expected.mutationId ||
+        lifecycle.archive?.mutationId !== expected.archive?.mutationId ||
+        lifecycle.archiveCleaned || lifecycle.value === "restoring" || lifecycle.value === "deleting") return;
+    const reference = lifecycle.archive;
+    if (reference && reference.summary.userId !== user.id)
+      throw new LmsRequestError("ACCOUNT_CHANGED");
+    if (reference && sourceKey(reference.summary.entityId) !== key)
+      throw new LmsRequestError("INVALID_RESPONSE");
+    if (lifecycle.value === "active") {
+      if (reference)
+        await finishArchiveCleanup(key, lifecycle, { schemaVersion: 3, mutationId: reference.mutationId }, user.id, signal, verify);
+      return;
+    }
+    const archive = reference ? null : await readStoredArchive(key, user.id, signal);
+    const item = reference
+      ? decode(key, reference, lifecycle, user, binding, 3, null)
+      : archive && decode(key, summarizeArchive(archive), lifecycle, user, binding, archive.schemaVersion, null);
     if (!item || Date.parse(item.expiresAt) > Date.now()) return;
     const path = `/api/v1/planner_notes/${item.id}`;
     try {
@@ -163,29 +316,9 @@ export function startTrash(
       deletedAt: item.deletedAt,
       expiresAt: item.expiresAt,
     };
-    const saved = envelope.parse(
-      await requestPlannerArchive(key, "lifecycle", "PUT", signal, expired),
-    ).data;
-    if (
-      JSON.stringify(lifecycleSchema.parse(saved)) !==
-      JSON.stringify(lifecycleSchema.parse(expired))
-    )
-      throw new LmsRequestError("INVALID_RESPONSE");
-    await verify();
-    try {
-      await deleteExpiredArchive(key, signal);
-      await verify();
-      if (
-        (await requestPlannerArchive(key, "archives", "GET", signal)) !== null
-      )
-        throw new LmsRequestError("INVALID_RESPONSE");
-    } catch (error) {
-      await verify();
-      if (
-        (await requestPlannerArchive(key, "archives", "GET", signal)) !== null
-      )
-        throw error;
-    }
+    if (lifecycle.value !== "expired") await writeArchiveLifecycle(key, expired, signal);
+    const location = reference ? { schemaVersion: 3 as const, mutationId: reference.mutationId } : archive!;
+    await finishArchiveCleanup(key, expired, location, user.id, signal, verify);
   });
   const refresh = async () => {
     if (signal.aborted || running) return;
@@ -195,30 +328,40 @@ export function startTrash(
     clearTimeout(expiryTimer);
     try {
       await verify();
-      const [archives, manual] = await Promise.all([
-        readArea("archives"),
-        readArea("manual"),
-      ]);
-      await verify();
+      const manual = await readManual();
       const items: TrashItem[] = [];
+      const confirmedLegacy: LegacyArchiveCache = new Map();
       let invalid = 0,
         pending = 0;
-      let didPurge = false;
-      for (const [key, a] of Object.entries(archives)) {
+      for (const [key, value] of Object.entries(manual)) {
         try {
-          const entry = z
-            .object({ lifecycle: z.unknown(), binding: z.unknown().optional() })
-            .safeParse(manual[key]);
-          if (!entry.success) {
-            invalid++;
-            continue;
+          const { lifecycle, binding } = archiveMetadata.parse(value);
+          if (!lifecycle || lifecycle.archiveCleaned || lifecycle.value === "deleting") continue;
+          const reference = lifecycle.archive;
+          if (lifecycle.value === "active" && !reference) continue;
+          let item: TrashItem | null = null;
+          if (reference) {
+            if (lifecycle.value !== "active")
+              item = decode(key, reference, lifecycle, user, binding, 3, null);
+          } else {
+            const mutationId = lifecycle.value === "restoring" ? binding?.value.archiveMutationId : lifecycle.mutationId;
+            if (!mutationId) continue;
+            const previous = legacyRecords.get(key);
+            const archive = previous?.mutationId === mutationId
+              ? previous.archive
+              : await readStoredArchive(key, user.id, signal);
+            if (!archive) {
+              if (lifecycle.value === "expired") confirmedLegacy.set(key, { mutationId, archive: null });
+              else invalid++;
+              continue;
+            }
+            item = decode(key, summarizeArchive(archive), lifecycle, user, binding, archive.schemaVersion, archive.value.details);
+            if (item && (item.restoring || Date.parse(item.expiresAt) > Date.now()))
+              confirmedLegacy.set(key, { mutationId, archive });
           }
-          const item = decode(key, a, entry.data.lifecycle, user, entry.data.binding);
-          if (!item) continue;
-          if (!item.restoring && Date.parse(item.expiresAt) <= Date.now()) {
-            didPurge = true;
+          if (lifecycle.value === "active" || (item && !item.restoring && Date.parse(item.expiresAt) <= Date.now())) {
             try {
-              await purge(key);
+              await purge(key, lifecycle);
             } catch (error) {
               if (
                 error instanceof LmsRequestError &&
@@ -227,7 +370,7 @@ export function startTrash(
                 throw error;
               pending++;
             }
-          } else items.push(item);
+          } else if (item) items.push(item);
         } catch (error) {
           if (
             error instanceof LmsRequestError &&
@@ -243,8 +386,10 @@ export function startTrash(
           a.title.localeCompare(b.title, "ko") ||
           a.entityId.localeCompare(b.entityId),
       );
-      if (didPurge) await verify();
+      await verify();
       if (version !== revision) return;
+      legacyRecords.clear();
+      for (const [key, record] of confirmedLegacy) legacyRecords.set(key, record);
       report = { status: invalid ? "partial" : "confirmed", items, pending };
       emit();
     } catch (error) {
@@ -291,7 +436,16 @@ export function startTrash(
       const archive = archiveSchema.parse(a), lifecycle = lifecycleSchema.parse(l);
       if (archive.value.userId !== user.id || archive.mutationId !== lifecycle.mutationId || lifecycle.value !== 'deleted') throw new LmsRequestError('INVALID_RESPONSE');
       const deletedAt = lifecycle.deletedAt ?? lifecycle.updatedAt;
-      const item = {...archive.value,deletedAt,expiresAt:lifecycle.expiresAt ?? trashExpiry(deletedAt)};
+      const item = {
+        ...summarizeArchive(archive).summary,
+        details: archive.schemaVersion === 1 ? archive.value.details : null,
+        deletedAt,
+        expiresAt: lifecycle.expiresAt ?? trashExpiry(deletedAt),
+        ...(archive.schemaVersion === 1 ? {} : {
+          archiveMutationId: archive.mutationId,
+          archiveVersion: archive.schemaVersion,
+        }),
+      };
       revision++; report = {...report,items:[item,...report.items.filter(i=>i.entityId!==item.entityId)]}; emit();
     },
   };

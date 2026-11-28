@@ -4,6 +4,8 @@ vi.mock("../src/lms/client", async (original) => ({
   ...(await original<typeof import("../src/lms/client")>()),
   requestTrashCollection: vi.fn(),
   requestPlannerArchive: vi.fn(),
+  requestPlannerArchiveBody: vi.fn(),
+  requestPlannerArchiveRecord: vi.fn(),
   deleteExpiredArchive: vi.fn(),
   getJsonPage: vi.fn(),
 }));
@@ -12,12 +14,17 @@ import {
   startTrash,
   trashExpiry,
   trashDays,
+  archiveSchema,
+  summarizeArchive,
+  type LegacyArchiveCache,
   type TrashReport,
 } from "../src/lms/trash";
 import { getCurrentUser } from "../src/lms/current-user";
 import {
   requestTrashCollection,
   requestPlannerArchive,
+  requestPlannerArchiveBody,
+  requestPlannerArchiveRecord,
   deleteExpiredArchive,
   getJsonPage,
 } from "../src/lms/client";
@@ -26,6 +33,8 @@ const user = { id: "42", loginId: "fixture" },
   mutationId = "00000000-0000-4000-8000-000000000001",
   key = sourceKey("planner:1");
 let lifecycle: Record<string, unknown>,
+  binding: unknown,
+  otherArchives: Record<string, unknown>,
   archive: unknown,
   controller: AbortController,
   latest: TrashReport;
@@ -51,6 +60,8 @@ beforeEach(() => {
   controller = new AbortController();
   latest = { status: "loading", items: [], pending: 0 };
   archive = snapshot;
+  binding = undefined;
+  otherArchives = {};
   lifecycle = {
     schemaVersion: 1,
     mutationId,
@@ -58,21 +69,21 @@ beforeEach(() => {
     updatedAt: "2026-10-15T10:00:00Z",
   };
   vi.mocked(getCurrentUser).mockResolvedValue(user);
-  vi.mocked(requestTrashCollection).mockImplementation(async (area) => ({
-    data: area === "archives" ? { [key]: archive } : { [key]: { lifecycle } },
+  vi.mocked(requestTrashCollection).mockImplementation(async () => ({
+    data: { [key]: { lifecycle, binding } },
   }));
   vi.mocked(requestPlannerArchive).mockImplementation(
-    async (_key, area, method, _signal, data) => {
+    async (requestedKey, area, method, _signal, data) => {
       if (method === "PUT") {
         lifecycle = data as Record<string, unknown>;
         return { data };
       }
-      if (area === "binding") return null;
-      return area === "archives"
-        ? archive === null
-          ? null
-          : { data: archive }
-        : { data: lifecycle };
+      if (area === "manual") return { data: { lifecycle, binding } };
+      if (area === "archives") {
+        const stored = requestedKey === key ? archive : otherArchives[requestedKey];
+        return stored ? { data: stored } : null;
+      }
+      return { data: lifecycle };
     },
   );
   vi.mocked(getJsonPage).mockResolvedValue({
@@ -89,15 +100,16 @@ beforeEach(() => {
     },
   });
   vi.mocked(deleteExpiredArchive).mockImplementation(async () => {
+    const data = archive;
     archive = null;
-    return { data: snapshot };
+    return { data };
   });
 });
 afterEach(() => {
   controller.abort();
   vi.useRealTimers();
 });
-async function run() {
+async function run(legacyRecords?: LegacyArchiveCache) {
   const fatal = vi.fn();
   const api = startTrash(
     user,
@@ -106,6 +118,7 @@ async function run() {
       latest = report;
     },
     fatal,
+    legacyRecords,
   );
   await vi.waitFor(() => expect(latest?.status).not.toBe("loading"));
   return { api, fatal };
@@ -154,6 +167,23 @@ it("retains remote content and reports pending when cleanup fails", async () => 
   expect(archive).not.toBeNull();
   expect(latest.items).toEqual([]);
 });
+it("retries expired split body cleanup before removing its archive header", async () => {
+  archive = { ...snapshot, schemaVersion: 2, value: { ...snapshot.value, details: null } };
+  const body = { userId: user.id, mutationId, details: "Archived body" };
+  vi.mocked(requestPlannerArchiveBody)
+    .mockRejectedValueOnce(new Error("offline"))
+    .mockResolvedValueOnce({ data: body })
+    .mockResolvedValueOnce({ data: body });
+  const { api } = await run();
+  expect(latest.pending).toBe(1);
+  expect(deleteExpiredArchive).not.toHaveBeenCalled();
+  expect(lifecycle.value).toBe("expired");
+  await api.refresh();
+  expect(requestPlannerArchiveBody).toHaveBeenLastCalledWith(key, mutationId, "DELETE", controller.signal);
+  expect(deleteExpiredArchive).toHaveBeenCalledOnce();
+  expect(latest.pending).toBe(0);
+  expect(archive).toBeNull();
+});
 it("confirms a lost DELETE response by GET and does not delete twice", async () => {
   vi.mocked(deleteExpiredArchive).mockImplementation(async () => {
     archive = null;
@@ -162,6 +192,28 @@ it("confirms a lost DELETE response by GET and does not delete twice", async () 
   await run();
   expect(latest.pending).toBe(0);
   expect(deleteExpiredArchive).toHaveBeenCalledOnce();
+});
+it.each(["deleted", "active"] as const)("retries scoped cleanup from %s without touching other records", async (value) => {
+  const record = archiveSchema.parse({ ...snapshot, schemaVersion: 3 });
+  lifecycle = { ...lifecycle, value, archive: summarizeArchive(record) };
+  const request = vi.mocked(requestPlannerArchiveRecord);
+  request.mockRejectedValueOnce(new Error("offline")).mockResolvedValueOnce({ data: record });
+  const { api } = await run();
+  expect(latest.items).toEqual([]);
+  expect(latest.pending).toBe(1);
+  expect(lifecycle).toHaveProperty("archive");
+  expect(request).toHaveBeenNthCalledWith(1, "archive_records", key, mutationId, "DELETE", controller.signal);
+  expect(request).toHaveBeenNthCalledWith(2, "archive_records", key, mutationId, "GET", controller.signal);
+
+  // Canvas applied this DELETE but the response was lost.
+  request.mockRejectedValueOnce(new Error("lost")).mockResolvedValueOnce(null);
+  await api.refresh();
+  expect(lifecycle).toMatchObject({ value: value === "deleted" ? "expired" : "active", archiveCleaned: true });
+  expect(lifecycle).not.toHaveProperty("archive");
+  expect(latest.pending).toBe(0);
+  await api.refresh();
+  expect(request).toHaveBeenCalledTimes(4);
+  expect(deleteExpiredArchive).not.toHaveBeenCalled();
 });
 it("does not purge when the original note is active or a lifecycle changed", async () => {
   vi.mocked(getJsonPage).mockResolvedValueOnce({
@@ -213,29 +265,31 @@ it("preserves pinned deadlines and sorts longest retention first", async () => {
     updatedAt: "2026-11-15T00:00:00Z",
   };
   const older = { ...lifecycle, updatedAt: "2026-11-01T00:00:00Z" };
-  vi.mocked(requestTrashCollection).mockImplementation(async (area) => ({
-    data:
-      area === "archives"
-        ? {
-            [sourceKey("planner:2")]: make("2", "Older"),
-            [key]: make("1", "Newer"),
-          }
-        : {
-            [sourceKey("planner:2")]: { lifecycle: older },
-            [key]: { lifecycle: newer },
-          },
+  archive = make("1", "Newer");
+  otherArchives[sourceKey("planner:2")] = make("2", "Older");
+  vi.mocked(requestTrashCollection).mockImplementation(async () => ({
+    data: {
+      [sourceKey("planner:2")]: { lifecycle: older },
+      [key]: { lifecycle: newer },
+    },
   }));
-  await run();
+  const legacyRecords: LegacyArchiveCache = new Map();
+  const { api } = await run(legacyRecords);
   expect(latest.items.map((i) => i.title)).toEqual(["Newer", "Older"]);
   expect(latest.items[0]?.deletedAt).toBe(newer.deletedAt);
   expect(deleteExpiredArchive).not.toHaveBeenCalled();
+  const reads = vi.mocked(requestPlannerArchive).mock.calls.length;
+  await api.refresh();
+  expect(latest.items).toHaveLength(2);
+  await run(legacyRecords);
+  expect(latest.items).toHaveLength(2);
+  expect(requestPlannerArchive).toHaveBeenCalledTimes(reads);
 });
 
 it("keeps an unresolved restore past expiry without purging its archive", async () => {
   const restoreId="00000000-0000-4000-8000-000000000099";
   lifecycle={...lifecycle,value:"restoring",mutationId:restoreId};
-  const binding={schemaVersion:1,mutationId:restoreId,updatedAt:new Date().toISOString(),value:{entityId:"planner:1",plannerNoteId:null,previousPlannerNoteId:"1",archiveMutationId:mutationId,stage:"restoring"}};
-  vi.mocked(requestTrashCollection).mockImplementation(async area=>({data:area==="archives"?{[key]:archive}:{[key]:{lifecycle,binding}}}));
+  binding={schemaVersion:1,mutationId:restoreId,updatedAt:new Date().toISOString(),value:{entityId:"planner:1",plannerNoteId:null,previousPlannerNoteId:"1",archiveMutationId:mutationId,stage:"restoring"}};
   await run();expect(latest.items).toHaveLength(1);expect(latest.items[0]?.restoring).toBe(true);expect(deleteExpiredArchive).not.toHaveBeenCalled();
 });
 
@@ -243,7 +297,7 @@ it("applies confirmed mutations without HTTP and discards a stale refresh", asyn
   lifecycle.updatedAt="2026-11-15T00:00:00Z";
   const {api}=await run();
   let release!:()=>void;const gate=new Promise<void>(resolve=>{release=resolve;});
-  vi.mocked(requestTrashCollection).mockImplementation(async area=>{await gate;return {data:area==="archives"?{[key]:snapshot}:{[key]:{lifecycle}}};});
+  vi.mocked(requestTrashCollection).mockImplementation(async ()=>{await gate;return {data:{[key]:{lifecycle}}};});
   const reading=api.refresh();
   api.removeRestored("planner:1");
   expect(latest.items).toEqual([]);

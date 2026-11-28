@@ -14,6 +14,8 @@ export type TaskRow = {
   key: string;
   expiresAt?: string;
   restoring?: boolean;
+  archiveMutationId?: string;
+  archiveVersion?: 2 | 3;
   courseId?: string;
   termId?: string;
   courseName: string;

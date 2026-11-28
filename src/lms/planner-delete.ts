@@ -1,6 +1,15 @@
 import {readPlannerJournal} from './planner-journal';
 import { plannerEntity, withPlannerLock } from './planner-binding';
-import { lifecycleSchema, trashExpiry } from "./trash";
+import {
+  archiveMetadata,
+  archiveSchema,
+  finishArchiveCleanup,
+  lifecycleSchema,
+  readStoredArchive,
+  summarizeArchive,
+  trashExpiry,
+  writeArchiveLifecycle,
+} from "./trash";
 import { z } from "zod";
 import { browser } from "wxt/browser";
 import { accountKey, sourceKey } from "../personal/model";
@@ -9,6 +18,7 @@ import {
   getJsonPage,
   LmsRequestError,
   requestPlannerArchive,
+  requestPlannerArchiveRecord,
   requestPlannerDeletion,
 } from "./client";
 import { getCurrentUser, type CurrentUser } from "./current-user";
@@ -24,23 +34,15 @@ const journalSchema = z.object({
   requestId: z.uuid(),
   noteId: z.string().regex(/^[1-9]\d*$/),
   entityId: z.string().regex(/^planner:[1-9]\d*$/).optional(),
+  splitBody: z.literal(true).optional(),
+  scopedArchive: z.literal(true).optional(),
   deletedAt: z.iso.datetime().optional(),
   expiresAt: z.iso.datetime().optional(),
   phase: z.enum(["prepared", "deleting", "deleted"]),
 });
 type Journal = z.infer<typeof journalSchema>;
-function sameData(a: unknown, b: unknown): boolean {
-  if (a === b) return true;
-  if (!a || !b || typeof a !== "object" || typeof b !== "object") return false;
-  const left = a as Record<string, unknown>,
-    right = b as Record<string, unknown>;
-  return (
-    Object.keys(left).length === Object.keys(right).length &&
-    Object.keys(left).every(
-      (k) => Object.hasOwn(right, k) && sameData(left[k], right[k]),
-    )
-  );
-}
+const envelope = z.object({ data: z.unknown() });
+const archiveKey = (r: Journal) => sourceKey(r.entityId ?? `planner:${r.noteId}`);
 export function startPlannerDeletion(
   user: CurrentUser,
   signal: AbortSignal,
@@ -58,7 +60,7 @@ export function startPlannerDeletion(
     ready = false;
   const states: Record<string, EditState> = {},
     pending = new Map<string, Journal>();
-  const snapshots = new Map<string, unknown>();
+  const snapshots = new Map<string, z.infer<typeof archiveSchema>>();
   const status = (
     id: string,
     saving: boolean,
@@ -75,32 +77,24 @@ export function startPlannerDeletion(
     if (actual.id !== user.id || actual.loginId !== user.loginId)
       throw new LmsRequestError("ACCOUNT_CHANGED");
   };
-  const write = async (
-    id: string,
-    area: "archives" | "lifecycle",
-    value: unknown,
-  ) => {
-    const result = await requestPlannerArchive(
-      sourceKey(pending.get(id)?.entityId ?? `planner:${id}`),
-      area,
-      "PUT",
-      signal,
-      value,
-    );
-    const data = z.object({ data: z.unknown() }).parse(result).data;
-    if (!sameData(data, value)) throw new LmsRequestError("INVALID_RESPONSE");
-    return data;
-  };
-  const lifecycle = (r: Journal, value: "active" | "deleting" | "deleted") =>
-    write(r.noteId, "lifecycle", {
+  const writeLifecycle = (
+    r: Journal,
+    value: "active" | "deleting" | "deleted",
+    reference?: ReturnType<typeof summarizeArchive>,
+  ) => writeArchiveLifecycle(archiveKey(r), {
       schemaVersion: 1,
       value,
       mutationId: r.requestId,
       updatedAt: new Date().toISOString(),
+      ...(reference ? { archive: reference } : {}),
       ...(value === "deleted"
         ? { deletedAt: r.deletedAt, expiresAt: r.expiresAt }
         : {}),
-    });
+    }, signal);
+  const readLifecycle = async (key: string) => {
+    const result = await requestPlannerArchive(key, "lifecycle", "GET", signal);
+    return result === null ? null : lifecycleSchema.parse(envelope.parse(result).data);
+  };
   const persist = async (r: Journal) => {
     await browser.storage.local.set({ [key(r.noteId)]: r });
     pending.set(r.noteId, r);
@@ -175,23 +169,21 @@ export function startPlannerDeletion(
     }
   })();
   const complete = async (r: Journal) => {
-    const remote = await requestPlannerArchive(
-      sourceKey(r.entityId ?? `planner:${r.noteId}`),
-      "lifecycle",
-      "GET",
-      signal,
-    );
-    const old =
-      remote === null
-        ? null
-        : lifecycleSchema.parse(
-            z.object({ data: z.unknown() }).parse(remote).data,
-          );
+    const old = await readLifecycle(archiveKey(r));
     if (old && old.mutationId !== r.requestId) { await clear(r.noteId); return; }
     if (old?.value === "expired" && old.mutationId === r.requestId) {
       await clear(r.noteId);
       return;
     }
+    if (r.scopedArchive && (!old?.archive || old.archive.mutationId !== r.requestId ||
+        !["deleting", "deleted"].includes(old.value)))
+      throw new LmsRequestError("STORAGE_CONFLICT");
+    const archive = snapshots.get(r.noteId) ?? await readStoredArchive(
+      archiveKey(r), user.id, signal,
+      r.scopedArchive ? { schemaVersion: 3, mutationId: r.requestId } : undefined,
+    );
+    if (!archive || archive.mutationId !== r.requestId || archive.value.id !== r.noteId)
+      throw new LmsRequestError("INVALID_RESPONSE");
     const deletedAt =
       r.deletedAt ??
       (old?.value === "deleted" && old.mutationId === r.requestId
@@ -204,12 +196,9 @@ export function startPlannerDeletion(
       expiresAt: trashExpiry(deletedAt),
     };
     await persist(done);
-    const confirmedLifecycle = await lifecycle(done, "deleted");
+    const confirmedLifecycle = await writeLifecycle(done, "deleted", old?.archive);
     await verify();
-    if (deleted) {
-      const a = snapshots.has(done.noteId) ? {data:snapshots.get(done.noteId)} : await requestPlannerArchive(sourceKey(done.entityId ?? `planner:${done.noteId}`), "archives", "GET", signal);
-      deleted(z.object({data:z.unknown()}).parse(a).data, confirmedLifecycle);
-    }
+    deleted?.(archive, confirmedLifecycle);
     await clear(r.noteId);
   };
   const reconcile = async (id: string): Promise<boolean> => {
@@ -225,7 +214,25 @@ export function startPlannerDeletion(
     }
     if (r?.phase === "deleted") throw new LmsRequestError("INVALID_RESPONSE");
     if (r) {
-      if (r.phase === "deleting") await lifecycle(r, "active");
+      const key = archiveKey(r);
+      const remote = await readLifecycle(key);
+      if (remote?.mutationId === r.requestId && remote.value !== "deleting" && remote.value !== "active")
+        throw new LmsRequestError("STORAGE_CONFLICT");
+      if (remote?.mutationId === r.requestId && !remote.archiveCleaned) {
+        await verify();
+        const active = remote.value === "active" ? remote : await writeLifecycle(r, "active", remote.archive);
+        await finishArchiveCleanup(key, active, {
+          schemaVersion: r.scopedArchive ? 3 : r.splitBody ? 2 : 1,
+          mutationId: r.requestId,
+        }, user.id, signal, verify);
+      } else if (!r.scopedArchive && r.phase === "prepared" && !remote) {
+        const legacy = await readStoredArchive(key, user.id, signal);
+        if (legacy?.mutationId === r.requestId || (!legacy && r.splitBody)) {
+          await verify();
+          const active = await writeLifecycle(r, "active");
+          await finishArchiveCleanup(key, active, legacy ?? { schemaVersion: 2, mutationId: r.requestId }, user.id, signal, verify);
+        }
+      }
       await clear(id);
     }
     status(
@@ -266,36 +273,40 @@ export function startPlannerDeletion(
         )
           throw new LmsRequestError("INVALID_RESPONSE");
         await verify();
+        const key = sourceKey(entityId);
+        const metadataResponse = await requestPlannerArchive(key, "manual", "GET", signal);
+        const previous = metadataResponse === null ? undefined
+          : archiveMetadata.parse(envelope.parse(metadataResponse).data).lifecycle;
+        if (previous && (previous.value !== "active" || previous.archive))
+          throw new LmsRequestError("STORAGE_CONFLICT");
         const r: Journal = {
           entityId,
           account,
           requestId: crypto.randomUUID(),
           noteId: id,
           phase: "prepared",
+          scopedArchive: true,
         };
-        const archive = {
-          schemaVersion: 1,
+        const archive = archiveSchema.parse({
+          schemaVersion: 3,
           mutationId: r.requestId,
           updatedAt: new Date().toISOString(),
           value: {
             entityId,
             ...current.note,
             markedComplete: completion.markedComplete,
-            override: completion.override,
             linkedObjectType: current.raw.linked_object_type ?? null,
             linkedObjectId: current.raw.linked_object_id ?? null,
           },
-        };
-        if (
-          new TextEncoder().encode(JSON.stringify(archive)).length >
-          128 * 1024
-        )
-          throw new LmsRequestError("INVALID_RESPONSE");
+        });
         await persist(r);
+        await writeLifecycle(r, "deleting", summarizeArchive(archive));
+        const response = await requestPlannerArchiveRecord("archive_records", key, r.requestId, "PUT", signal, archive);
+        const saved = archiveSchema.parse(envelope.parse(response).data);
+        if (JSON.stringify(saved) !== JSON.stringify(archive))
+          throw new LmsRequestError("INVALID_RESPONSE");
         snapshots.set(id, archive);
-        await write(id, "archives", archive);
         await persist({ ...r, phase: "deleting" });
-        await lifecycle(r, "deleting");
         await verify();
         const result = noteSchema.parse(
           await requestPlannerDeletion(id, signal),
@@ -315,7 +326,7 @@ export function startPlannerDeletion(
       } catch (error) {
         if (!signal.aborted && pending.has(id)) {
           try {
-            return await reconcile(id);
+            return await withPlannerLock(user.id + ":" + archiveKey(pending.get(id)!), () => reconcile(id));
           } catch (checkError) {
             error = checkError;
           }
@@ -333,7 +344,7 @@ export function startPlannerDeletion(
       session.acquire(id);
       status(id, true, true, "");
       try {
-        return await reconcile(id);
+        return await withPlannerLock(user.id + ":" + archiveKey(pending.get(id)!), () => reconcile(id));
       } catch (error) {
         fail(id, error);
         return false;

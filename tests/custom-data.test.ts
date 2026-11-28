@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { deleteProbe, getProbe, putProbe, type ProbeRecord } from '../src/lms/custom-data';
+import { requestPlannerArchiveRecord } from '../src/lms/client';
 
 const id = '11111111-1111-4111-8111-111111111111';
 const user = { id: '42', loginId: 'fixture-login' };
@@ -75,6 +76,23 @@ it.each([
   const original = fetchMock.getMockImplementation()!;
   fetchMock.mockImplementation((input, init) => String(input).endsWith('/profile') ? original(input, init) : Promise.resolve(response(data, String(input), status as number)));
   await expect(getProbe(id, user, controller.signal)).rejects.toMatchObject({ code });
+});
+
+it.each([
+  [null, true],
+  [{ anotherRecord: {} }, true],
+  ['malformed parent', false],
+  [{ [id]: {} }, false],
+] as const)('checks the parent after Canvas rejects an exact archive scope', async (parent, missing) => {
+  fetchMock
+    .mockImplementationOnce(async (input) => response({ message: 'invalid scope for hash' }, String(input), 400))
+    .mockImplementationOnce(async (input) => response({ data: parent }, String(input)));
+  const result = requestPlannerArchiveRecord('archive_records', 'fixture-key', id, 'GET', controller.signal);
+  if (missing) await expect(result).resolves.toBeNull();
+  else await expect(result).rejects.toMatchObject({ code: 'REQUEST_FAILED' });
+  const paths = fetchMock.mock.calls.map(([input]) => new URL(String(input)).pathname);
+  expect(paths[0]).toMatch(new RegExp(`/archive_records/fixture-key/${id}$`));
+  expect(paths[1]).toMatch(/\/archive_records\/fixture-key$/);
 });
 
 it.each(['timeout', 'abort', 'lost response'])('does not repeat an uncertain PUT: %s', async mode => {

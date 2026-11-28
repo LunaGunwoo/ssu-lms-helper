@@ -181,7 +181,9 @@ export function TodoPanel({
       : "공통",
     ...(item.courseId ? { courseId: item.courseId } : {}),
     title: item.title,
-    details: item.details,
+    details: item.details ?? "",
+    ...(item.archiveMutationId ? { archiveMutationId: item.archiveMutationId } : {}),
+    ...(item.archiveVersion ? { archiveVersion: item.archiveVersion } : {}),
     due: item.due,
     markedComplete: item.markedComplete,
     note: "",
@@ -698,7 +700,7 @@ export function TodoPanel({
         )}
       {selected && detailRow && listRef.current && (
         <TaskDetailPopover
-          key={detailRow.key}
+          key={detailRow.archiveMutationId ? `${detailRow.key}:${detailRow.archiveMutationId}` : detailRow.key}
           row={detailRow}
           anchor={selected.anchor}
           contentArea={listRef.current}

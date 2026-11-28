@@ -3,10 +3,10 @@ import { beforeEach, afterEach, expect, it, vi } from 'vitest';
 const storage = vi.hoisted(() => ({ get: vi.fn(), set: vi.fn(), remove: vi.fn() }));
 vi.mock('wxt/browser', () => ({ browser: { storage: { local: storage } } }));
 vi.mock('../src/lms/current-user', () => ({ getCurrentUser: vi.fn() }));
-vi.mock('../src/lms/client', async (original) => ({ ...await original<typeof import('../src/lms/client')>(), requestPlannerArchive: vi.fn(), requestTrashCollection: vi.fn(), requestPlannerNote: vi.fn(), deleteExpiredArchive: vi.fn(), requestPlannerNoteOverride: vi.fn(), getJson: vi.fn() }));
+vi.mock('../src/lms/client', async (original) => ({ ...await original<typeof import('../src/lms/client')>(), requestPlannerArchive: vi.fn(), requestPlannerArchiveBody: vi.fn(), requestTrashCollection: vi.fn(), requestPlannerNote: vi.fn(), deleteExpiredArchive: vi.fn(), requestPlannerNoteOverride: vi.fn(), getJson: vi.fn() }));
 vi.mock('../src/lms/planner', async (original) => ({ ...await original<typeof import('../src/lms/planner')>(), readNoteBaseline: vi.fn(), getPlannerNotes: vi.fn(), setPlannerNoteCompletion: vi.fn() }));
 import { getCurrentUser } from '../src/lms/current-user';
-import { requestPlannerArchive, requestTrashCollection, requestPlannerNote, deleteExpiredArchive, requestPlannerNoteOverride, getJson, LmsRequestError } from '../src/lms/client';
+import { requestPlannerArchive, requestPlannerArchiveBody, requestTrashCollection, requestPlannerNote, deleteExpiredArchive, requestPlannerNoteOverride, getJson, LmsRequestError } from '../src/lms/client';
 import { getPlannerNotes, readNoteBaseline, setPlannerNoteCompletion, type PlannerNote } from '../src/lms/planner';
 import { startPlannerRestore, type RestoreState } from '../src/lms/planner-restore';
 import { sourceKey } from '../src/personal/model';
@@ -89,6 +89,22 @@ it('restores content, seconds, completion and stable binding before removing arc
     expect(remote.lifecycle).toMatchObject({ value: 'active' });
     expect(remote.archives).toBeUndefined();
     expect(local).toEqual({});
+});
+it('keeps the split archive when the restored note returns a truncated memo', async () => {
+    const archive = remote.archives as { value: Record<string, unknown> };
+    remote.archives = { ...archive, schemaVersion: 2, value: { ...archive.value, details: null } };
+    const details = '안녕하세요. '.repeat(34312) + '\r\n';
+    vi.mocked(requestPlannerArchiveBody).mockResolvedValue({ data: { userId: user.id, mutationId, details } });
+    const send = vi.mocked(requestPlannerNote).getMockImplementation()!;
+    vi.mocked(requestPlannerNote).mockImplementation((input, signal) => send({ ...input, details: 'Truncated' }, signal));
+    const actions = start();
+    await actions.restore(entity);
+    await actions.recheck(entity);
+    expect(requestPlannerNote).toHaveBeenCalledOnce();
+    expect(states[entity]).toMatchObject({ noteId: '2', uncertain: true });
+    expect(remote.archives).toBeDefined();
+    expect(deleteExpiredArchive).not.toHaveBeenCalled();
+    expect(requestPlannerArchiveBody).toHaveBeenCalledExactlyOnceWith(sourceKey(entity), mutationId, 'GET', controller.signal);
 });
 it('falls back to common only after confirmed course denial; network failures do not detach', async () => {
     (remote.archives as any).value.courseId = '7';

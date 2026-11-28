@@ -64,7 +64,7 @@ export function TaskDetailPopover({
   const [result, setResult] = useState<Result>({ status: "loading" });
   const [retry, setRetry] = useState(0);
   useEffect(() => {
-    if (row.type !== "과제") return;
+    if (row.type !== "과제" && !row.archiveMutationId) return;
     const controller = new AbortController();
     setResult({ status: "loading" });
     void (async () => {
@@ -77,18 +77,18 @@ export function TaskDetailPopover({
           setResult({
             status: "failed",
             message:
-              error instanceof LmsRequestError && error.status === 403
+              row.type === "과제" && error instanceof LmsRequestError && error.status === 403
                 ? "이 과제에 접근할 수 없습니다."
-                : error instanceof LmsRequestError && error.status === 404
+                : row.type === "과제" && error instanceof LmsRequestError && error.status === 404
                   ? "이 과제를 찾을 수 없습니다."
                   : "세부 정보를 불러오지 못했습니다.",
           });
       }
     })();
     return () => controller.abort();
-  }, [row.key, row.type, loadDetail, retry]);
+  }, [row.key, row.type, row.archiveMutationId, loadDetail, retry]);
   const detail: TaskDetail | undefined =
-    row.type === "개인"
+    row.type === "개인" && !row.archiveMutationId
       ? {
           title: row.title,
           due: row.due,

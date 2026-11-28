@@ -692,3 +692,23 @@ it("restores a dated archived note from its footer without enabling check/edit/d
   await click(button);expect(restore).toHaveBeenCalledWith("planner:9");
   expect(container.querySelector('[role="tabpanel"] input')).toBeNull();
 });
+
+it("reads a scoped archive body only when opening its detail", async () => {
+  const archiveMutationId = "00000000-0000-4000-8000-000000000001";
+  const item = {
+    id: "9", entityId: "planner:9", userId: "42", title: "Scoped archive", details: null,
+    courseId: null, markedComplete: false, due: { kind: "none" as const }, archiveMutationId, archiveVersion: 3 as const,
+    deletedAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 86400000).toISOString(),
+  };
+  const latest: PanelState = { ...state, trash: { status: "confirmed", pending: 0, items: [item] } };
+  const loadDetail = vi.fn(async () => ({ title: item.title, due: item.due, body: { kind: "text" as const, value: "**Archived body**" } }));
+  await act(async () => root.render(<TodoPanel state={latest} refresh={() => {}} loadDetail={loadDetail} />));
+  await click(container.querySelectorAll('[role="tab"]')[2]!);
+  expect(loadDetail).not.toHaveBeenCalled();
+  await click(trigger(item.title));
+  expect(loadDetail).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ key: "archive:planner:9", archiveMutationId, archiveVersion: 3 }),
+    expect.any(AbortSignal),
+  );
+  expect(container.querySelector('[role="dialog"] strong')?.textContent).toBe("Archived body");
+});

@@ -18,6 +18,7 @@ export class LmsRequestError extends Error {
   constructor(
     readonly code: LmsErrorCode,
     readonly status?: number,
+    readonly reason?: "invalid-custom-scope",
   ) {
     super(code);
   }
@@ -150,7 +151,7 @@ export async function requestPlannerArchive(
     !["GET", "PUT"].includes(method)
   )
     throw new LmsRequestError("INVALID_RESPONSE");
-  return requestCustomJson(
+  return requestPlannerCustomJson(
     `/api/v1/users/self/custom_data/ssu_lms_todo/v1/${area === "archives" ? "archives/" + key : "manual/" + key + (area === "manual" ? "" : "/" + area)}?ns=app.ssu-lms-todo`,
     method,
     signal,
@@ -159,16 +160,47 @@ export async function requestPlannerArchive(
 }
 
 export async function requestTrashCollection(
-  area: "archives" | "manual",
+  area: "manual",
   signal: AbortSignal,
 ): Promise<unknown> {
-  if (!["archives", "manual"].includes(area))
+  if (area !== "manual")
     throw new LmsRequestError("INVALID_RESPONSE");
-  return requestCustomJson(
+  return requestPlannerCustomJson(
     `/api/v1/users/self/custom_data/ssu_lms_todo/v1/${area}?ns=app.ssu-lms-todo`,
     "GET",
     signal,
   );
+}
+export async function requestPlannerArchiveRecord(
+  area: "archive_records" | "archive_bodies",
+  key: string,
+  mutationId: string,
+  method: "GET" | "PUT" | "DELETE",
+  signal: AbortSignal,
+  data?: unknown,
+): Promise<unknown> {
+  if (
+    !["archive_records", "archive_bodies"].includes(area) ||
+    (area === "archive_bodies" && method === "PUT") ||
+    !/^[A-Za-z0-9_-]{1,2000}$/.test(key) ||
+    !z.uuid().safeParse(mutationId).success
+  )
+    throw new LmsRequestError("INVALID_RESPONSE");
+  return requestPlannerCustomJson(
+    `/api/v1/users/self/custom_data/ssu_lms_todo/v1/${area}/${key}/${mutationId}?ns=app.ssu-lms-todo`,
+    method,
+    signal,
+    data,
+  );
+}
+
+export function requestPlannerArchiveBody(
+  key: string,
+  mutationId: string,
+  method: "GET" | "DELETE",
+  signal: AbortSignal,
+) {
+  return requestPlannerArchiveRecord("archive_bodies", key, mutationId, method, signal);
 }
 export async function deleteExpiredArchive(
   key: string,
@@ -181,6 +213,36 @@ export async function deleteExpiredArchive(
     "DELETE",
     signal,
   );
+}
+
+async function requestPlannerCustomJson(
+  path: string,
+  method: "GET" | "PUT" | "DELETE",
+  signal: AbortSignal,
+  data?: unknown,
+): Promise<unknown> {
+  try {
+    const result = await requestCustomJson(path, method, signal, data);
+    if (method === "GET" && z.object({ data: z.null() }).safeParse(result).success)
+      return null;
+    return result;
+  } catch (error) {
+    if (method !== "GET" || !(error instanceof LmsRequestError) || error.reason !== "invalid-custom-scope")
+      throw error;
+
+    // Canvas prunes empty parents. The same error can also mean that a parent
+    // is malformed, so confirm absence before treating it as a missing record.
+    const [scope, query] = path.split("?", 2);
+    if (!scope || !query) throw error;
+    const index = scope.lastIndexOf("/");
+    const parent = scope.slice(0, index);
+    if (!parent.includes("/custom_data/ssu_lms_todo")) throw error;
+    const response = await requestPlannerCustomJson(parent + "?" + query, "GET", signal);
+    if (response === null) return null;
+    const envelope = z.object({ data: z.record(z.string(), z.unknown()) }).safeParse(response);
+    if (envelope.success && !Object.hasOwn(envelope.data.data, scope.slice(index + 1))) return null;
+    throw error;
+  }
 }
 
 function csrfToken(): string {
@@ -384,7 +446,9 @@ async function requestJsonPage(
         !z.object({ message: z.literal("no data for scope") }).safeParse(data)
           .success
       )
-        throw new LmsRequestError("REQUEST_FAILED", response.status);
+        throw new LmsRequestError("REQUEST_FAILED", response.status,
+          z.object({ message: z.literal("invalid scope for hash") }).safeParse(data).success
+            ? "invalid-custom-scope" : undefined);
       data = null;
     } else if (
       probe &&

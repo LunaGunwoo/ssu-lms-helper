@@ -10,6 +10,7 @@ vi.mock("../src/lms/client", async (original) => ({
   getJsonPage: vi.fn(),
   requestTrashCollection: vi.fn(async () => null),
   requestPlannerArchive: vi.fn(),
+  requestPlannerArchiveRecord: vi.fn(),
   requestPlannerDeletion: vi.fn(),
 }));
 vi.mock("../src/lms/current-user", () => ({ getCurrentUser: vi.fn() }));
@@ -22,6 +23,7 @@ import {
   requestTrashCollection,
   getJsonPage,
   requestPlannerArchive,
+  requestPlannerArchiveRecord,
   requestPlannerDeletion,
   LmsRequestError,
 } from "../src/lms/client";
@@ -43,6 +45,9 @@ const owner = { acquire: vi.fn(), release: vi.fn(), removeContent: vi.fn() },
   fatal = vi.fn();
 let controller: AbortController,
   records: Record<string, unknown>,
+  lifecycle: unknown,
+  failPublish: boolean,
+  archives: Map<string, unknown>,
   states: Record<string, EditState>,
   deleted: boolean;
 const start = () =>
@@ -60,6 +65,9 @@ beforeEach(() => {
   vi.mocked(requestTrashCollection).mockResolvedValue(null);
   controller = new AbortController();
   records = {};
+  lifecycle = null;
+  failPublish = false;
+  archives = new Map();
   states = {};
   deleted = false;
   storage.get.mockImplementation(async () => ({ ...records }));
@@ -93,10 +101,20 @@ beforeEach(() => {
     invalidOverrides: 0,
   });
   vi.mocked(readNoteCompletion).mockImplementation(async (user,id,signal) => {const result = await getPlannerNotes(user,signal); const item = result.items.find(n=>n.id===id); if (!item || item.markedComplete === null) throw new Error("missing"); return {...item,markedComplete:item.markedComplete};});
-  vi.mocked(requestPlannerArchive).mockImplementation(
-    async (_key, _area, method, _signal, data) =>
-      method === "GET" ? null : { data },
-  );
+  vi.mocked(requestPlannerArchive).mockImplementation(async (_key, area, method, _signal, data) => {
+    if (method === "PUT") {
+      if (failPublish && (data as { value: string }).value === "deleted") throw new Error("offline");
+      lifecycle = data;
+    }
+    if (area === "manual") return lifecycle ? { data: { lifecycle } } : null;
+    return area === "lifecycle" && lifecycle ? { data: lifecycle } : null;
+  });
+  vi.mocked(requestPlannerArchiveRecord).mockImplementation(async (_area, _key, mutationId, method, _signal, data) => {
+    if (method === "PUT") archives.set(mutationId, data);
+    const stored = archives.get(mutationId);
+    if (method === "DELETE") archives.delete(mutationId);
+    return stored ? { data: stored } : null;
+  });
   vi.mocked(requestPlannerDeletion).mockImplementation(async () => {
     deleted = true;
     return { ...wire, workflow_state: "deleted" };
@@ -107,22 +125,24 @@ it("archives fresh content and completion before deleting, then confirms lifecyc
   expect(await start().remove("1")).toBe(true);
   const calls = vi.mocked(requestPlannerArchive).mock.calls;
   expect(calls.filter((c) => c[2] === "PUT").map((c) => c[1])).toEqual([
-    "archives",
     "lifecycle",
     "lifecycle",
   ]);
-  expect(calls[0]![4]).toMatchObject({
-    schemaVersion: 1,
+  const writes = vi.mocked(requestPlannerArchiveRecord).mock.calls;
+  expect(writes).toHaveLength(1);
+  expect(writes[0]![0]).toBe("archive_records");
+  expect(writes[0]![5]).toMatchObject({
+    schemaVersion: 3,
     value: {
       id: "1",
       title: "Fixture",
       markedComplete: true,
-      override: { dismissed: true },
+      details: "Memo",
       due: { at: new Date(wire.todo_date).toISOString() },
     },
   });
   expect(
-    vi.mocked(requestPlannerArchive).mock.invocationCallOrder[1],
+    vi.mocked(requestPlannerArchiveRecord).mock.invocationCallOrder[0],
   ).toBeLessThan(
     vi.mocked(requestPlannerDeletion).mock.invocationCallOrder[0]!,
   );
@@ -135,11 +155,11 @@ it.each(["local", "archive", "lifecycle", "unknown"] as const)(
   async (mode) => {
     if (mode === "local") storage.set.mockRejectedValueOnce(new Error("disk"));
     if (mode === "archive")
-      vi.mocked(requestPlannerArchive).mockRejectedValueOnce(
+      vi.mocked(requestPlannerArchiveRecord).mockRejectedValueOnce(
         new Error("offline"),
       );
     if (mode === "lifecycle")
-      vi.mocked(requestPlannerArchive).mockResolvedValueOnce({ data: {} });
+      vi.mocked(requestPlannerArchive).mockResolvedValueOnce(null).mockResolvedValueOnce({ data: {} });
     if (mode === "unknown")
       vi.mocked(getPlannerNotes).mockResolvedValueOnce({
         items: [],
@@ -174,29 +194,19 @@ it("restores uncertain requests with reads only and permits explicit retry when 
   const restored = start();
   expect(await restored.recheck("1")).toBe(false);
   expect(records).toEqual({});
+  expect(archives.size).toBe(0);
+  expect(lifecycle).toMatchObject({ value: "active", archiveCleaned: true });
+  expect(lifecycle).not.toHaveProperty("archive");
   expect(requestPlannerDeletion).toHaveBeenCalledOnce();
   expect(await restored.remove("1")).toBe(true);
   expect(requestPlannerDeletion).toHaveBeenCalledTimes(2);
 });
 it("retries metadata only after deletion was confirmed", async () => {
-  vi.mocked(requestPlannerArchive).mockImplementation(
-    async (_key, area, method, _signal, data) => {
-      if (method === "GET") return null;
-      if (
-        area === "lifecycle" &&
-        (data as { value: string }).value === "deleted"
-      )
-        throw new Error("offline");
-      return { data };
-    },
-  );
+  failPublish = true;
   const api = start();
   expect(await api.remove("1")).toBe(false);
   expect(owner.removeContent).toHaveBeenCalledWith("1");
-  vi.mocked(requestPlannerArchive).mockImplementation(
-    async (_key, _area, method, _signal, data) =>
-      method === "GET" ? null : { data },
-  );
+  failPublish = false;
   expect(await api.recheck("1")).toBe(true);
   expect(requestPlannerDeletion).toHaveBeenCalledOnce();
   expect(records).toEqual({});
@@ -230,7 +240,7 @@ it("archives a restored note under its original stable entity on re-deletion", a
   const binding = {schemaVersion:1,mutationId:"00000000-0000-4000-8000-000000000001",updatedAt:new Date().toISOString(),value:{entityId:"planner:9",plannerNoteId:"1",previousPlannerNoteId:"9",archiveMutationId:"00000000-0000-4000-8000-000000000002",stage:"active"}};
   vi.mocked(requestTrashCollection).mockResolvedValue({data:{["cGxhbm5lcjo5"]:{binding}}});
   expect(await start().remove("1")).toBe(true);
-  const archive = vi.mocked(requestPlannerArchive).mock.calls.find(c => c[1] === "archives" && c[2] === "PUT")!;
-  expect(archive[0]).toBe("cGxhbm5lcjo5");
-  expect(archive[4]).toMatchObject({value:{entityId:"planner:9",id:"1"}});
+  const archive = vi.mocked(requestPlannerArchiveRecord).mock.calls.find(c => c[3] === "PUT")!;
+  expect(archive[1]).toBe("cGxhbm5lcjo5");
+  expect(archive[5]).toMatchObject({value:{entityId:"planner:9",id:"1"}});
 });
