@@ -147,6 +147,9 @@ export default defineContentScript({
       async recheck() {
         await creation?.recheck();
       },
+      async clearMemoRecovery(id) {
+        await creation?.clearMemoRecovery(id);
+      },
     };
     let detailUser: CurrentUser | undefined;
     let state: PanelState = {

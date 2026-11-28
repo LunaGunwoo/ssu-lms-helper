@@ -32,6 +32,8 @@ export function TaskDetailPopover({
   editActions,
   editState,
   editCache,
+  recoveredMemo,
+  clearMemoRecovery,
   updateEdit,
   deleteActions,
   restoreActions, restoreState,
@@ -54,13 +56,15 @@ export function TaskDetailPopover({
   editActions?: EditActions;
   editState?: EditState | undefined;
   editCache?: EditDraft | undefined;
+  recoveredMemo?: string | undefined;
+  clearMemoRecovery?: ((id: string) => Promise<void>) | undefined;
   updateEdit?: (value: EditDraft | undefined) => void;
   courses?: { id: string; name: string }[];
 }) {
   const headingId = useId();
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deleteError, setDeleteError] = useState(false);
-  const [editing, setEditing] = useState(() => editCache !== undefined);
+  const [editing, setEditing] = useState(() => editCache !== undefined || recoveredMemo !== undefined);
   const [result, setResult] = useState<Result>({ status: "loading" });
   const [retry, setRetry] = useState(0);
   useEffect(() => {
@@ -123,11 +127,13 @@ export function TaskDetailPopover({
         offsetX={offsetX}
         close={close}
         cache={editCache}
+        recoveredMemo={recoveredMemo}
         update={updateEdit}
         actions={editActions}
         state={editState}
         courses={courses}
-        finishEditing={() => {
+        finishEditing={async () => {
+          if (recoveredMemo !== undefined) await clearMemoRecovery?.(row.key.slice(8));
           updateEdit(undefined);
           setEditing(false);
         }}

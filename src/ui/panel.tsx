@@ -675,6 +675,11 @@ export function TodoPanel({
           추가 결과 확인 필요 · + 버튼에서 목록을 다시 확인해 주세요.
         </p>
       ) : null}
+      {state.creation?.memoRecovery && Object.keys(state.creation.memoRecovery).length > 0 && (
+        <p className="notice" role="status">
+          추가된 할 일에 저장되지 않은 메모가 있습니다. 해당 할 일을 열어 확인해 주세요.
+        </p>
+      )}
       {createAnchor &&
         contentRef.current &&
         createActions &&
@@ -716,6 +721,10 @@ export function TodoPanel({
           deleteState={state.deletions?.[detailRow.key.slice(8)]}
           {...(deleteActions && tab !== "trash" ? { deleteActions } : {})}
           editCache={editDrafts[detailRow.key]}
+          {...(tab !== "trash" && detailRow.type === "개인" ? {
+            recoveredMemo: state.creation?.memoRecovery?.[detailRow.key.slice(8)],
+            clearMemoRecovery: createActions?.clearMemoRecovery,
+          } : {})}
           editState={state.edits?.[detailRow.key.slice(8)]}
           updateEdit={(value) =>
             setEditDrafts((previous) => {

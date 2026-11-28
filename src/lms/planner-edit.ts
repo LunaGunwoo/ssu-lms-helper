@@ -83,7 +83,6 @@ export function startPlannerEditing(user: CurrentUser, signal: AbortSignal, publ
   const finish = async (id: string) => { for (const [requestId, record] of pending) if (record.noteId === id) { await browser.storage.local.remove(key(requestId)); pending.delete(requestId); } };
   async function persist(id: string, patch: PlannerNotePatch, validate?: () => void, expectedDetails?: string): Promise<EditResult> {
       await initialized; if (!ready || signal.aborted || states[id]?.saving || states[id]?.uncertain) return { status: 'failed' };
-      if (new TextEncoder().encode(JSON.stringify(patch)).length > 128 * 1024) throw new Error('INPUT_TOO_LARGE');
       session.acquire(id); status(id, true, false, '');
       let sent = false;
       const record: Journal = { account, requestId: crypto.randomUUID(), noteId: id, patch };
@@ -108,7 +107,7 @@ export function startPlannerEditing(user: CurrentUser, signal: AbortSignal, publ
             const actual = await read(id, signal); await finish(id); session.updateContent(actual);
             if (matches(actual, patch)) { status(id, false, false, ''); return { status: 'saved', note: actual }; }
             status(id, false, false, expectedDetails === undefined
-              ? '현재 저장된 내용이 입력과 다릅니다. 입력한 내용으로 다시 저장할 수 있습니다.'
+              ? '변경사항을 저장하지 못했습니다. 입력한 내용은 유지됩니다.'
               : '체크가 저장되지 않았습니다. 최신 내용을 확인하고 다시 체크해 주세요.'); return { status: 'failed' };
           } catch (checkError) { error = checkError; }
         }
@@ -135,7 +134,7 @@ export function startPlannerEditing(user: CurrentUser, signal: AbortSignal, publ
     async recheck(id: string): Promise<EditResult> {
       await initialized; if (!ready || signal.aborted || states[id]?.saving) return { status: 'failed' };
       session.acquire(id); status(id, true, true, '');
-      try { const actual = await read(id, signal); const records = [...pending.values()].filter(r => r.noteId === id); const saved = records.every(r => matches(actual, r.patch)); await finish(id); signal.throwIfAborted(); session.updateContent(actual); status(id, false, false, saved ? '' : '현재 저장된 내용이 입력과 다릅니다. 입력한 내용으로 다시 저장할 수 있습니다.'); return saved ? { status: 'saved', note: actual } : { status: 'failed' }; }
+      try { const actual = await read(id, signal); const records = [...pending.values()].filter(r => r.noteId === id); const saved = records.every(r => matches(actual, r.patch)); await finish(id); signal.throwIfAborted(); session.updateContent(actual); status(id, false, false, saved ? '' : '변경사항을 저장하지 못했습니다. 입력한 내용은 유지됩니다.'); return saved ? { status: 'saved', note: actual } : { status: 'failed' }; }
       catch (error) { if (error instanceof LmsRequestError && error.status === 404) { await finish(id); failure(error, id, false); return { status: 'failed' }; } failure(error, id, true); return { status: 'uncertain' }; }
       finally { session.release(id); }
     },

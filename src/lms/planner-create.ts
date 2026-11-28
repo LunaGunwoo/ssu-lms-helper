@@ -8,9 +8,9 @@ import { getPlannerNotes, noteSchema, type PlannerNote } from './planner';
 
 export const plannerInputSchema = z.strictObject({ title: z.string().trim().min(1), details: z.string(), todoDate: z.iso.datetime(), courseId: z.string().regex(/^[1-9]\d*$/).nullable() });
 export type PlannerNoteInput = z.infer<typeof plannerInputSchema>;
-const journalSchema = z.object({ requestId: z.uuid(), account: z.string(), input: plannerInputSchema, stage: z.enum(['sending', 'uncertain', 'confirmed', 'dismissed']), noteId: z.string().regex(/^[1-9]\d*$/).optional() });
+const journalSchema = z.object({ requestId: z.uuid(), account: z.string(), input: plannerInputSchema, stage: z.enum(['sending', 'uncertain', 'confirmed', 'dismissed', 'memo-recovery']), noteId: z.string().regex(/^[1-9]\d*$/).optional() });
 type Journal = z.infer<typeof journalSchema>;
-export type CreationState = { ready: boolean; saving: boolean; unresolved: Journal[]; reviewed: boolean; message: string };
+export type CreationState = { ready: boolean; saving: boolean; unresolved: Journal[]; reviewed: boolean; message: string; memoRecovery?: Record<string, string> };
 export function koreaToday(now = new Date()) {
   return new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Seoul', year: 'numeric', month: '2-digit', day: '2-digit' }).format(now) + 'T23:59';
 }
@@ -22,9 +22,16 @@ export function koreaInput(value: string) {
 }
 export function startPlannerCreation(user: CurrentUser, signal: AbortSignal, publish: (state: CreationState) => void, accept: (note: PlannerNote) => void, lock: (value: boolean) => void, fatal: () => void) {
   let state: CreationState = { ready: false, saving: false, unresolved: [], reviewed: false, message: '' };
+  const recoveries = new Map<string, Journal>();
   let account = '';
   const key = (id: string) => `plannerCreate:${account}:${id}`;
-  const emit = () => { if (!signal.aborted) publish({ ...state, unresolved: [...state.unresolved] }); };
+  const emit = () => {
+    if (!signal.aborted) publish({
+      ...state,
+      unresolved: [...state.unresolved],
+      memoRecovery: Object.fromEntries([...recoveries].map(([id, r]) => [id, r.input.details])),
+    });
+  };
   const verify = async () => { const current = await getCurrentUser(signal); signal.throwIfAborted(); if (current.id !== user.id || current.loginId !== user.loginId) throw new LmsRequestError('ACCOUNT_CHANGED'); };
   const parse = (data: unknown): PlannerNote => {
     const note = noteSchema.parse(data);
@@ -33,6 +40,17 @@ export function startPlannerCreation(user: CurrentUser, signal: AbortSignal, pub
     return { ...note, markedComplete: false, override: null };
   };
   const persist = async (record: Journal) => { await browser.storage.local.set({ [key(record.requestId)]: record }); };
+  const confirm = async (record: Journal, note: PlannerNote) => {
+    const mismatch = note.details !== record.input.details;
+    const confirmed: Journal = { ...record, stage: mismatch ? 'memo-recovery' : 'confirmed' };
+    await persist(confirmed);
+    signal.throwIfAborted();
+    if (mismatch) recoveries.set(note.id, confirmed);
+    else await browser.storage.local.remove(key(record.requestId)).catch(() => {});
+    state.unresolved = state.unresolved.filter(r => r.requestId !== record.requestId);
+    accept(note);
+    return mismatch;
+  };
   const failed = (error: unknown) => {
     if (error instanceof LmsRequestError && ['AUTH_REQUIRED', 'ACCOUNT_CHANGED'].includes(error.code)) fatal();
   };
@@ -45,6 +63,7 @@ export function startPlannerCreation(user: CurrentUser, signal: AbortSignal, pub
         const record = journalSchema.parse(value);
         if (record.account !== account || name !== key(record.requestId)) throw new Error('INVALID_JOURNAL');
         if (record.stage === 'sending' || record.stage === 'uncertain') state.unresolved.push(record);
+        if (record.stage === 'memo-recovery' && record.noteId) recoveries.set(record.noteId, record);
       }
       state.ready = true;
     } catch { state.message = '추가 요청 기록을 읽지 못했습니다. 새로고침으로 다시 확인해 주세요.'; }
@@ -54,7 +73,6 @@ export function startPlannerCreation(user: CurrentUser, signal: AbortSignal, pub
     async submit(input: PlannerNoteInput, retry = false, validateContext: () => void = () => {}): Promise<boolean> {
       if (!state.ready || state.saving || signal.aborted || state.unresolved.length && (!retry || !state.reviewed || state.unresolved.some(r => r.noteId))) return false;
       const parsed = plannerInputSchema.parse(input);
-      if (new TextEncoder().encode(JSON.stringify(parsed)).length > 128 * 1024) throw new Error('입력 내용이 너무 큽니다.');
       state.saving = true; state.message = ''; lock(true); emit();
       let sent = false;
       const record: Journal = { requestId: crypto.randomUUID(), account, input: parsed, stage: 'sending' };
@@ -71,9 +89,7 @@ export function startPlannerCreation(user: CurrentUser, signal: AbortSignal, pub
         // Keep the ID before the final profile check: a later auth/storage failure must not repeat POST.
         await persist({ ...record, stage: 'uncertain' });
         await verify();
-        await persist({ ...record, stage: 'confirmed' });
-        signal.throwIfAborted(); accept(note);
-        await browser.storage.local.remove(key(record.requestId)).catch(() => {});
+        await confirm(record, note);
         return true;
       } catch (error) {
         if (!sent) await browser.storage.local.remove(key(record.requestId)).catch(() => {});
@@ -90,19 +106,30 @@ export function startPlannerCreation(user: CurrentUser, signal: AbortSignal, pub
       state.saving = true; state.message = ''; lock(true); emit();
       try {
         await verify();
+        let memoMismatch = false;
         for (const record of state.unresolved.filter(r => r.noteId)) {
           const note = parse(await getJson(`/api/v1/planner_notes/${record.noteId}`, signal));
           if (note.id !== record.noteId) throw new LmsRequestError('INVALID_RESPONSE');
-          await verify(); await persist({ ...record, stage: 'confirmed' });
-          state.unresolved = state.unresolved.filter(r => r.requestId !== record.requestId);
+          await verify();
+          if (await confirm(record, note)) memoMismatch = true;
         }
         const result = await getPlannerNotes(user, signal); await verify();
         if (result.invalidItems) throw new LmsRequestError('INVALID_RESPONSE');
         result.items.forEach(accept);
         state.reviewed = true;
-        state.message = state.unresolved.length ? '목록을 다시 확인했습니다. 이미 추가된 항목이 있는지 확인해 주세요. 새로 추가하면 중복될 수 있습니다.' : '추가 결과를 확인했습니다.';
+        state.message = memoMismatch ? '할 일은 추가됐지만 메모가 입력과 다릅니다. 추가된 할 일에서 내용을 확인해 주세요.'
+          : state.unresolved.length ? '목록을 다시 확인했습니다. 이미 추가된 항목이 있는지 확인해 주세요. 새로 추가하면 중복될 수 있습니다.' : '추가 결과를 확인했습니다.';
       } catch (error) { state.reviewed = false; state.message = '목록을 다시 확인하지 못했습니다.'; failed(error); }
       finally { state.saving = false; lock(false); emit(); }
+    },
+    async clearMemoRecovery(id: string) {
+      await initialized;
+      signal.throwIfAborted();
+      const record = recoveries.get(id);
+      if (!record) return;
+      await browser.storage.local.remove(key(record.requestId));
+      recoveries.delete(id);
+      emit();
     },
   };
 }

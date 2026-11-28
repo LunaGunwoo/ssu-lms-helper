@@ -5,18 +5,19 @@ vi.mock('wxt/browser',()=>({browser:{storage:{local:{get:async()=>structuredClon
 import {startPlannerDeletion} from '../src/lms/planner-delete';
 import {startPlannerRestore, type RestoreState} from '../src/lms/planner-restore';
 import {startPlannerSession} from '../src/lms/planner-session';
+import {startPlannerCreation} from '../src/lms/planner-create';
+import {startPlannerEditing, type EditState} from '../src/lms/planner-edit';
 import {readArchivedMemo, readStoredArchive, startTrash, type TrashReport} from '../src/lms/trash';
 import {sourceKey} from '../src/personal/model';
 const user={id:'42',loginId:'fixture'};
 afterEach(()=>{vi.unstubAllGlobals();vi.useRealTimers();});
 it.each([[false,false,false],[true,false,false],[false,true,false],[false,false,true]])('round trips Planner records, completed=%s lost=%s long memo=%s',async (completed,lost,longMemo)=>{
   vi.useFakeTimers();local.value={};document.cookie='_csrf_token=synthetic';
-  const details = longMemo ? '안녕하세요. '.repeat(34312) + '\r\n' : 'Memo';
-  if (longMemo) expect(details).toHaveLength(240186);
-  const notes:any[]=[{id:1,user_id:42,title:'Synthetic',details,course_id:null,todo_date:new Date().toISOString(),workflow_state:'active'}];
+  const notes:any[]=longMemo?[]:[{id:1,user_id:42,title:'Synthetic',details:'Memo',course_id:null,todo_date:new Date().toISOString(),workflow_state:'active'}];
   const overrides:any[]=completed?[{id:7,user_id:42,plannable_type:'planner_note',plannable_id:1,marked_complete:true,dismissed:false,workflow_state:'active'}]:[];
   const data:Record<string,any>={}, calls:string[]=[];
   const prefix='/api/v1/users/self/custom_data/ssu_lms_todo/v1/';
+  let rejectNextEdit = false;
   vi.stubGlobal('fetch',vi.fn(async(input:string,init:RequestInit={})=>{
     const url=new URL(input),p=url.pathname,method=init.method??'GET';calls.push(method+' '+p);let out:any,status=200;
     if(p==='/api/v1/users/self/profile')out={id:42,login_id:'fixture'};
@@ -38,6 +39,14 @@ it.each([[false,false,false],[true,false,false],[false,true,false],[false,false,
     else if(p.startsWith('/api/v1/planner/overrides/')){out=overrides.find(n=>String(n.id)===p.split('/').pop());if(method==='PUT')Object.assign(out,JSON.parse(init.body as string));}
     else if(p.startsWith('/api/v1/planner_notes/')){
       out=notes.find(n=>String(n.id)===p.split('/').pop());
+      if (method === 'PUT') {
+        if (rejectNextEdit) {
+          rejectNextEdit = false;
+          expect(init.redirect).toBe('error');
+          throw new TypeError('Redirect rejected');
+        }
+        Object.assign(out, JSON.parse(init.body as string));
+      }
       if(method==='DELETE')out.workflow_state='deleted';
     }
     else throw new Error('Unexpected HTTP '+method+' '+p);
@@ -45,6 +54,29 @@ it.each([[false,false,false],[true,false,false],[false,true,false],[false,false,
   }));
   const abort=new AbortController(),removed=vi.fn(),accepted=vi.fn(),patch=vi.fn();let states:Record<string,RestoreState>={};
   try{
+    let details = 'Memo';
+    if (longMemo) {
+      const original = '안녕하세요. '.repeat(34312) + '\r\n';
+      expect(original).toHaveLength(240186);
+      let ready = false;
+      const creation = startPlannerCreation(user, abort.signal, state => { ready = state.ready; }, accepted, () => {}, () => { throw new Error('fatal'); });
+      await vi.waitFor(() => expect(ready).toBe(true));
+      expect(await creation.submit({ title: 'Synthetic', details: original, todoDate: new Date().toISOString(), courseId: null })).toBe(true);
+      let editState: EditState | undefined;
+      const editing = startPlannerEditing(user, abort.signal, state => { editState = state['1']; }, {
+        acquire() {}, release() {}, removeContent() {}, updateContent() {},
+      }, () => { throw new Error('fatal'); });
+      const base = await editing.read('1', abort.signal);
+      expect(base.details).toBe(original);
+      details = original + '  수정\r\n ';
+      rejectNextEdit = true;
+      expect(await editing.save(base, { details })).toEqual({ status: 'failed' });
+      expect(notes[0].details).toBe(original);
+      expect(editState).toMatchObject({ uncertain: false, message: expect.stringContaining('입력한 내용은 유지됩니다') });
+      expect(calls.filter(call => call === 'PUT /api/v1/planner_notes/1')).toHaveLength(1);
+      expect(await editing.save(base, { details })).toMatchObject({ status: 'saved', note: { details } });
+      calls.length = 0;
+    }
     const deletion=startPlannerDeletion(user,abort.signal,()=>{},{acquire(){},release(){},removeContent:removed},()=>{throw new Error('fatal');},patch);
     expect(await deletion.remove('1')).toBe(true);
     expect(calls).toHaveLength(12);expect(calls.filter(c=>c.endsWith('/profile'))).toHaveLength(3);

@@ -22,6 +22,7 @@ export const newPlannerDraft = (): PlannerDraft => ({
 export type CreateActions = {
   submit: (input: PlannerNoteInput, retry?: boolean) => Promise<boolean>;
   recheck: () => Promise<void>;
+  clearMemoRecovery?: (id: string) => Promise<void>;
 };
 export function PlannerForm({
   anchor,
@@ -104,7 +105,7 @@ export function PlannerForm({
             )
               saved();
           } catch {
-            setError("제목과 예정 일시, 입력 크기를 확인해 주세요.");
+            setError("제목과 예정 일시를 확인해 주세요.");
           } finally {
             guard.current = false;
           }

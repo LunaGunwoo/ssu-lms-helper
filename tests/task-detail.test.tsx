@@ -224,6 +224,10 @@ it("retains a personal note draft on close, discards it on cancel, and applies o
     Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(input, "Unsaved memo draft");
     input.dispatchEvent(new Event("input", { bubbles: true }));
   });
+  save.mockResolvedValueOnce({ status: "failed" });
+  await click(container.querySelector(".planner-submit")!);
+  expect(save).toHaveBeenCalledExactlyOnceWith(original, { details: "Unsaved memo draft" });
+  expect(memoInput().value).toBe("Unsaved memo draft");
   await changeTitle("Discard this draft");
   await click(container.querySelector('[aria-label="상세 닫기"]')!);
   let finishRead!: (note: EditableNote) => void;
@@ -241,7 +245,7 @@ it("retains a personal note draft on close, discards it on cancel, and applies o
   expect(cancel.textContent).toBe("취소");
   expect(cancel.type).toBe("button");
   await click(cancel);
-  expect(save).not.toHaveBeenCalled();
+  expect(save).toHaveBeenCalledOnce();
   expect(container.querySelector("form")).toBeNull();
   expect(container.querySelector('[role="dialog"] h3')?.textContent).toBe(note.title);
   await click(container.querySelector('[aria-label="상세 닫기"]')!);
@@ -252,7 +256,8 @@ it("retains a personal note draft on close, discards it on cancel, and applies o
   expect(memoInput().value).toBe(original.details);
   await changeTitle("Edited");
   await click(container.querySelector(".planner-submit")!);
-  expect(save).toHaveBeenCalledExactlyOnceWith(original, { title: "Edited" });
+  expect(save).toHaveBeenCalledTimes(2);
+  expect(save).toHaveBeenLastCalledWith(original, { title: "Edited" });
   expect(container.querySelector("form")).toBeNull();
   expect(container.querySelector('[role="dialog"]')?.textContent).toContain(
     "Edited",
@@ -264,6 +269,33 @@ it("retains a personal note draft on close, discards it on cancel, and applies o
   await click(trigger("Edited"));
   expect(container.querySelector("form")).toBeNull();
 });
+it("opens the recovered creation memo in the existing note editor and discards it on cancel", async () => {
+  const recovery = "**Original input**\n";
+  const original: EditableNote = {
+    id: "1", userId: "42", title: note.title, courseId: null, details: "Server contents",
+    due: { kind: "none" }, workflowState: "active", courseLocked: false,
+  };
+  const creation = { ready: true, saving: false, unresolved: [], reviewed: false, message: "" };
+  const read = vi.fn<EditActions["read"]>(async () => original);
+  const save = vi.fn<EditActions["save"]>();
+  const clearMemoRecovery = vi.fn(async () => render({}));
+  const render = (memoRecovery: Record<string, string>) => root.render(
+    <TodoPanel
+      state={{ ...state, plannerAccount: "fixture", creation: { ...creation, memoRecovery } }}
+      refresh={() => {}}
+      createActions={{ submit: vi.fn(), recheck: vi.fn(), clearMemoRecovery }}
+      editActions={{ read, save, recheck: vi.fn() }}
+    />,
+  );
+  await act(async () => render({ "1": recovery }));
+  await click(trigger(note.title));
+  expect(container.querySelector<HTMLTextAreaElement>("form textarea")?.value).toBe(recovery);
+  await click(container.querySelector(".task-detail-footer .task-cancel")!);
+  expect(clearMemoRecovery).toHaveBeenCalledExactlyOnceWith("1");
+  expect(save).not.toHaveBeenCalled();
+  expect(container.querySelector("form")).toBeNull();
+});
+
 it("opens the creation form, preserves its draft across dismissal, and submits Korea time once", async () => {
   const submit = vi.fn(async () => true),
     recheck = vi.fn();

@@ -18,6 +18,7 @@ export function PlannerEditor({
   offsetX,
   close,
   cache,
+  recoveredMemo,
   update,
   actions,
   state,
@@ -30,11 +31,12 @@ export function PlannerEditor({
   offsetX: number | null;
   close: () => void;
   cache: EditDraft | undefined;
+  recoveredMemo?: string | undefined;
   update: (value: EditDraft) => void;
   actions: EditActions;
   state: EditState | undefined;
   courses: { id: string; name: string }[];
-  finishEditing: () => void;
+  finishEditing: () => Promise<void>;
 }) {
   const id = useId(),
     heading = useId(),
@@ -49,7 +51,10 @@ export function PlannerEditor({
     void actions.read(noteId, controller.signal).then(
       (note) => {
         if (controller.signal.aborted) return;
-        if (!cache) update({ base: note, draft: editDraft(note) });
+        if (!cache) {
+          const draft = editDraft(note);
+          update({ base: note, draft: { ...draft, details: recoveredMemo ?? draft.details } });
+        }
         else if (cache.draft.details === readPlannerMemo(cache.base.details) && cache.base.details !== note.details) {
           update({
             base: { ...cache.base, details: note.details },
@@ -66,7 +71,7 @@ export function PlannerEditor({
       },
     );
     return () => controller.abort();
-  }, [noteId, actions]);
+  }, [noteId, actions, recoveredMemo]);
   let patch: PlannerNotePatch | undefined,
     invalid = false;
   try {
@@ -97,6 +102,13 @@ export function PlannerEditor({
     unavailableCourse ||
     !patch ||
     !Object.keys(patch).length;
+  const finish = async () => {
+    try {
+      await finishEditing();
+    } catch {
+      setMessage("복구 초안을 정리하지 못했습니다. 다시 시도해 주세요.");
+    }
+  };
   return (
     <TaskPopover
       anchor={anchor}
@@ -113,7 +125,7 @@ export function PlannerEditor({
             type="button"
             disabled={state?.saving || state?.uncertain}
             onClick={() => {
-              if (!guard.current) finishEditing();
+              if (!guard.current) void finish();
             }}
           >
             취소
@@ -139,7 +151,7 @@ export function PlannerEditor({
           guard.current = true;
           try {
             const result = await actions.save(cache.base, patch);
-            if (result.status === "saved") finishEditing();
+            if (result.status === "saved") await finish();
           } catch {
             setMessage(
               "저장하지 못했습니다. 입력과 현재 저장 상태를 확인해 주세요.",
@@ -174,7 +186,7 @@ export function PlannerEditor({
             disabled={state.saving}
             onClick={async () => {
               const result = await actions.recheck(noteId);
-              if (result.status === "saved") finishEditing();
+              if (result.status === "saved") await finish();
             }}
           >
             수정 결과 다시 확인

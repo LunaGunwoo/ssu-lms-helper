@@ -42,6 +42,21 @@ it('does not send when journaling fails', async () => {
   const api = start(); await ready(); storage.set.mockRejectedValueOnce(new Error('disk'));
   expect(await api.submit(input)).toBe(false); expect(requestPlannerNote).not.toHaveBeenCalled();
 });
+it('recovers a shorter saved memo by Note ID without locking future creation', async () => {
+  const shorter = { ...note, details: 'Truncated' };
+  vi.mocked(requestPlannerNote).mockResolvedValueOnce(shorter).mockResolvedValueOnce({ ...note, id: 102 });
+  const api = start(); await ready();
+  expect(await api.submit(input)).toBe(true);
+  expect(state.unresolved).toEqual([]);
+  expect(state.memoRecovery).toEqual({ '101': input.details });
+  const restarted = start(); state = undefined!; await ready();
+  expect(state.memoRecovery).toEqual({ '101': input.details });
+  expect(await restarted.submit(input)).toBe(true);
+  expect(requestPlannerNote).toHaveBeenCalledTimes(2);
+  await restarted.clearMemoRecovery('101');
+  expect(storage.remove).toHaveBeenCalledWith(expect.stringMatching(/^plannerCreate:/));
+  expect(state.memoRecovery).toEqual({});
+});
 it('rechecks the selected course after asynchronous preparation and rejects a stale selection before POST', async () => {
   const api = start(); await ready(); const validate = vi.fn().mockImplementationOnce(() => {}).mockImplementationOnce(() => { throw new Error('COURSE_CHANGED'); });
   expect(await api.submit(input, false, validate)).toBe(false);
