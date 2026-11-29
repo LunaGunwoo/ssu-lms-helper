@@ -389,23 +389,31 @@ function MemoFileFooter({ usage }: { usage: NonNullable<TaskDetail["memoFileUsag
   const manageTip = useFileTooltip(activeTip === "manage", open => changeTip("manage", open));
   const usageTip = useFileTooltip(activeTip === "usage", open => changeTip("usage", open), true);
   const { bytes, quota: snapshot } = usage;
-  const quota = snapshot && snapshot.quota > 0 && bytes <= snapshot.quota_used ? snapshot : null;
-  const visibleUsed = quota ? Math.min(quota.quota_used, quota.quota) : 0;
+  const quota = snapshot && snapshot.quota > 0 ? snapshot : null;
+  const used = quota?.quota_used ?? 0;
+  const visibleUsed = quota ? Math.min(used, quota.quota) : 0;
   const remaining = quota ? quota.quota - visibleUsed : 0;
-  const scale = quota ? Math.max(quota.quota, quota.quota_used) : 1;
+  const scale = quota ? Math.max(quota.quota, used) : 1;
+  const otherBytes = quota && bytes <= used ? used - bytes : null;
+  const memo = {
+    key: "memo", label: "현재 할 일", bytes,
+    description: "이 할 일의 실제 파일 크기", Icon: FileUp,
+  };
+  const usedSegments = otherBytes === null
+    ? [{ key: "used", label: "전체 사용량", bytes: used, description: "Canvas 할당량에 집계된 사용량", Icon: Files }]
+    : [memo, { key: "other", label: "나머지 파일", bytes: otherBytes, description: "내 파일의 다른 항목이 사용하는 용량", Icon: Files }];
   const segments = [
-    { key: "memo", label: "현재 할 일", bytes, description: "이 할 일의 파일이 사용하는 용량", Icon: FileUp },
-    { key: "other", label: "나머지 파일", bytes: quota ? quota.quota_used - bytes : 0, description: "내 파일의 다른 항목이 사용하는 용량", Icon: Files },
+    ...usedSegments,
     { key: "free", label: "남은 공간", bytes: remaining, description: "추가로 저장할 수 있는 용량", Icon: HardDrive },
-  ] as const;
-  const segment = (quota && usageTip.followsPointer ? segments[hoveredSegment] : undefined) ?? segments[0];
-  const quotaLabel = quota ? `${formatBytes(quota.quota_used)} / ${formatBytes(quota.quota)}` : "용량 확인 불가";
+  ].filter(part => part.bytes > 0);
+  const segment = (quota && usageTip.followsPointer ? segments[hoveredSegment] : undefined) ?? memo;
+  const quotaLabel = quota ? `${formatBytes(used)} / ${formatBytes(quota.quota)}` : "용량 확인 불가";
   const amounts = [
     `현재 할 일 ${formatBytes(bytes, true)}`,
+    ...(otherBytes === null ? [] : [`나머지 파일 ${formatBytes(otherBytes, true)}`]),
     ...(quota ? [
-      `나머지 파일 ${formatBytes(segments[1].bytes, true)}`,
       `남은 공간 ${formatBytes(remaining, true)}`,
-      `내 파일 ${formatBytes(quota.quota_used, true)} / ${formatBytes(quota.quota, true)}`,
+      `내 파일 ${formatBytes(used, true)} / ${formatBytes(quota.quota, true)}`,
     ] : ["용량 확인 불가"]),
   ];
   const description = amounts.join(" · ");
@@ -456,6 +464,9 @@ function MemoFileFooter({ usage }: { usage: NonNullable<TaskDetail["memoFileUsag
             <strong>{formatBytes(segment.bytes)}</strong>
           </div>
           <p>{segment.description}</p>
+          {quota && otherBytes === null && segment !== memo && (
+            <p>현재 할 일 {formatBytes(bytes)}</p>
+          )}
         </div>
       )}
     </div>

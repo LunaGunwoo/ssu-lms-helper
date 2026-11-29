@@ -844,7 +844,11 @@ it("reads a scoped archive body only when opening its detail", async () => {
 it.each([
   { archived: false, bytes: 12091, quota: { quota_used: 33075, quota: 500 * 1024 ** 2 }, summary: "32.3 KB / 500 MB" },
   { archived: true, bytes: 256, quota: { quota_used: 512, quota: 1024 }, summary: "512 B / 1 KB" },
+  { archived: false, bytes: 256, quota: { quota_used: 256, quota: 1024 }, summary: "256 B / 1 KB" },
+  { archived: false, bytes: 12075, quota: { quota_used: 0, quota: 500 * 1024 ** 2 }, summary: "0 B / 500 MB" },
+  { archived: false, bytes: 256, quota: { quota_used: 128, quota: 1024 }, summary: "128 B / 1 KB" },
   { archived: false, bytes: 256, quota: null, summary: "용량 확인 불가" },
+  { archived: false, bytes: 256, quota: { quota_used: 0, quota: 0 }, summary: "용량 확인 불가" },
   { archived: false, bytes: 256, quota: { quota_used: 1025, quota: 1024 }, summary: "1 KB / 1 KB" },
 ])("keeps file usage in the fixed footer ($archived, $bytes bytes, quota $quota)", async ({ archived, bytes, quota, summary }) => {
   const fileHref = "https://canvas.ssu.ac.kr/files/23/download";
@@ -890,18 +894,41 @@ it.each([
   expect(manage.nextElementSibling?.textContent).toBe(summary);
   const meter = footer.querySelector<HTMLElement>(".task-file-meter")!;
   expect(meter.tabIndex).toBe(0);
-  if (quota) {
+  if (quota && quota.quota > 0) {
     expect(meter.getAttribute("role")).toBe("meter");
     expect(meter.getAttribute("aria-valuemax")).toBe(String(quota.quota));
     const used = Math.min(quota.quota_used, quota.quota);
     expect(meter.getAttribute("aria-valuenow")).toBe(String(used));
     const segments = [...meter.querySelectorAll("span")];
     const scale = Math.max(quota.quota, quota.quota_used);
-    expect(segments.map(el => Number(el.style.flexGrow))).toEqual([
-      bytes / scale, (quota.quota_used - bytes) / scale, (quota.quota - used) / scale,
-    ]);
-    expect(meter.getAttribute("aria-valuetext")).toContain("나머지 파일");
-    expect(meter.getAttribute("aria-valuetext")).toContain("남은 공간");
+    const hasBreakdown = quota.quota_used >= bytes;
+    const expected = hasBreakdown
+      ? { memo: bytes, other: quota.quota_used - bytes, free: quota.quota - used }
+      : { used: quota.quota_used, free: quota.quota - used };
+    expect(segments.map(el => [el.className, Number(el.style.flexGrow)])).toEqual(
+      Object.entries(expected).filter(([, size]) => size > 0)
+        .map(([key, size]) => [`task-file-meter-${key}`, size / scale]),
+    );
+    const valueText = meter.getAttribute("aria-valuetext");
+    expect(valueText).toContain("남은 공간");
+    if (quota.quota_used === bytes) expect(valueText).toContain("나머지 파일 0 B");
+    if (!hasBreakdown) {
+      expect(valueText).not.toContain("나머지 파일");
+      const key = quota.quota_used === 0 ? "free" : "used";
+      const part = meter.querySelector(`.task-file-meter-${key}`)!;
+      await act(async () => {
+        part.dispatchEvent(new MouseEvent("mouseover", { bubbles: true, clientX: 105 }));
+        meter.dispatchEvent(new MouseEvent("mouseenter", { clientX: 105 }));
+      });
+      const card = footer.querySelector(".task-file-usage-card")!;
+      expect(card.querySelector("span")?.textContent).toBe(
+        key === "free" ? "남은 공간" : "전체 사용량",
+      );
+      expect(card.lastElementChild?.textContent).toBe(
+        quota.quota_used === 0 ? "현재 할 일 11.8 KB" : "현재 할 일 256 B",
+      );
+      await act(async () => meter.dispatchEvent(new MouseEvent("mouseleave")));
+    }
     if (bytes === 12091) {
       expect(meter.getAttribute("aria-valuetext")).toContain("현재 할 일 11.8 KB (12,091 B)");
       expect(footer.querySelector(".task-file-tooltip")).toBeNull();

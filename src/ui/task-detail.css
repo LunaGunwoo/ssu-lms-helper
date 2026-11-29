@@ -111,7 +111,8 @@
 .task-file-meter-memo {
   background: #18a2c1;
 }
-.task-file-meter-other {
+.task-file-meter-other,
+.task-file-meter-used {
   background: #788ca1;
 }
 .task-file-meter[data-unavailable] {
