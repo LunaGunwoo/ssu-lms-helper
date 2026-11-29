@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, type ReactNode } from "react";
+import { Maximize2, Minimize2 } from "lucide-react";
 import {
   arrow,
   autoUpdate,
@@ -25,6 +26,8 @@ export function TaskPopover({
   headerAction,
   footerAction,
   inputFocus = false,
+  fullscreen,
+  onFullscreenChange,
 }: {
   anchor: HTMLButtonElement;
   contentArea: HTMLElement;
@@ -37,13 +40,19 @@ export function TaskPopover({
   headerAction?: ReactNode;
   footerAction?: ReactNode;
   inputFocus?: boolean;
+  fullscreen: boolean;
+  onFullscreenChange: (fullscreen: boolean) => void;
 }) {
   const arrowRef = useRef<SVGSVGElement>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
+  const fullscreenLabel = fullscreen ? "전체화면 해제" : "전체화면";
+  const ownerDocument = anchor.ownerDocument;
   const { refs, floatingStyles, context, middlewareData, x, y } = useFloating({
     open: true,
-    onOpenChange: (open) => {
-      if (!open) close();
+    onOpenChange: (open, _event, reason) => {
+      if (open) return;
+      if (fullscreen && reason === "escape-key") onFullscreenChange(false);
+      else close();
     },
     elements: { reference: anchor },
     strategy: "fixed",
@@ -100,12 +109,39 @@ export function TaskPopover({
     ],
   });
   const { getFloatingProps } = useInteractions([
-    useDismiss(context),
+    useDismiss(context, { outsidePress: !fullscreen }),
     useRole(context, { role: "dialog" }),
   ]);
   useEffect(() => {
-    if (middlewareData.hide?.referenceHidden || !anchor.isConnected) close();
-  }, [anchor, close, middlewareData.hide?.referenceHidden]);
+    if (!anchor.isConnected || (!fullscreen && middlewareData.hide?.referenceHidden)) close();
+  }, [anchor, close, fullscreen, middlewareData.hide?.referenceHidden]);
+
+  useLayoutEffect(() => {
+    if (!fullscreen) return;
+    const { style } = ownerDocument.documentElement;
+    const view = ownerDocument.defaultView;
+    const left = view?.scrollX ?? 0;
+    const top = view?.scrollY ?? 0;
+    const lockedStyles = {
+      "overflow-x": "hidden",
+      "overflow-y": "hidden",
+      "scrollbar-gutter": "auto",
+    };
+    const previous = Object.entries(lockedStyles).map(([property, value]) => {
+      const original = style.getPropertyValue(property);
+      const priority = style.getPropertyPriority(property);
+      style.setProperty(property, value, "important");
+      return { property, original, priority };
+    });
+    return () => {
+      for (const { property, original, priority } of previous) {
+        style.setProperty(property, original, priority);
+      }
+      if (view && (view.scrollX !== left || view.scrollY !== top)) {
+        view.scrollTo({ left, top, behavior: "instant" });
+      }
+    };
+  }, [fullscreen, ownerDocument]);
 
   useLayoutEffect(() => {
     const target = inputFocus
@@ -116,7 +152,8 @@ export function TaskPopover({
   return (
     <FloatingFocusManager
       context={context}
-      modal={false}
+      modal={fullscreen}
+      outsideElementsInert={fullscreen}
       initialFocus={refs.floating}
       closeOnFocusOut={false}
       restoreFocus
@@ -125,11 +162,13 @@ export function TaskPopover({
       <div
         ref={refs.setFloating}
         data-placement={context.placement}
+        data-fullscreen={fullscreen || undefined}
         {...getFloatingProps({
           id,
           className: "task-detail",
-          style: { ...floatingStyles, left: x ?? 0, top: y ?? 0 },
+          style: fullscreen ? undefined : { ...floatingStyles, left: x ?? 0, top: y ?? 0 },
           "aria-labelledby": headingId,
+          "aria-modal": fullscreen || undefined,
         })}
       >
         <FloatingArrow
@@ -146,6 +185,15 @@ export function TaskPopover({
             <h3 id={headingId}>{title}</h3>
             <div className="task-detail-actions">
               {headerAction}
+              <button
+                type="button"
+                className="task-detail-retry"
+                aria-label={fullscreenLabel}
+                title={fullscreenLabel}
+                onClick={() => onFullscreenChange(!fullscreen)}
+              >
+                {fullscreen ? <Minimize2 size={16} aria-hidden /> : <Maximize2 size={16} aria-hidden />}
+              </button>
               <button
                 ref={closeRef}
                 type="button"

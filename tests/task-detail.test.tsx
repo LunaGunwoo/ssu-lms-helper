@@ -204,7 +204,11 @@ it("retains a personal note draft on close, discards it on cancel, and applies o
     );
   await act(async () => render());
   await click(trigger(note.title));
+  await click(container.querySelector('[aria-label="전체화면"]')!);
   await click(container.querySelector('[aria-label="개인 할 일 수정"]')!);
+  const fullscreenToggle = container.querySelector('[aria-label="전체화면 해제"]')!;
+  expect(fullscreenToggle).not.toBeNull();
+  expect(document.documentElement.style.overflowY).toBe("hidden");
   const titleInput = () => container.querySelector<HTMLInputElement>("form input")!;
   const changeTitle = (value: string) => act(async () => {
     const input = titleInput();
@@ -233,6 +237,9 @@ it("retains a personal note draft on close, discards it on cancel, and applies o
     Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(input, "Unsaved memo draft");
     input.dispatchEvent(new Event("input", { bubbles: true }));
   });
+  await click(fullscreenToggle);
+  expect(memoInput().value).toBe("Unsaved memo draft");
+  expect(read).toHaveBeenCalledOnce();
   expect(container.querySelector(".planner-save-hint")).toBeNull();
   const failureMessage = "메모를 저장하지 못했습니다. 다시 시도하거나 ‘개인 파일 (.md)’로 바꿔 저장해 보세요.";
   save.mockImplementationOnce(async () => {
@@ -261,7 +268,10 @@ it("retains a personal note draft on close, discards it on cancel, and applies o
   const cancel = container.querySelector<HTMLButtonElement>(".task-detail-footer .task-cancel")!;
   expect(cancel.textContent).toBe("취소");
   expect(cancel.type).toBe("button");
+  await click(container.querySelector('[aria-label="전체화면"]')!);
   await click(cancel);
+  expect(container.querySelector('[aria-label="전체화면 해제"]')).not.toBeNull();
+  expect(document.documentElement.style.overflowY).toBe("hidden");
   expect(save).toHaveBeenCalledOnce();
   expect(clearFeedback).toHaveBeenCalledExactlyOnceWith("1");
   expect(container.querySelector("form")).toBeNull();
@@ -275,7 +285,9 @@ it("retains a personal note draft on close, discards it on cancel, and applies o
   expect(memoInput().value).toBe(original.details);
   expect(container.querySelector("form")?.textContent).not.toContain(failureMessage);
   await changeTitle("Edited");
+  await click(container.querySelector('[aria-label="전체화면"]')!);
   await click(container.querySelector(".planner-submit")!);
+  expect(container.querySelector('[aria-label="전체화면 해제"]')).not.toBeNull();
   expect(save).toHaveBeenCalledTimes(2);
   expect(save).toHaveBeenLastCalledWith(original, { title: "Edited" });
   expect(container.querySelector("form")).toBeNull();
@@ -351,6 +363,15 @@ it("opens the creation form, preserves its draft across dismissal, and submits K
     element.dispatchEvent(new Event("input", { bubbles: true }));
   };
   await act(async () => set(input, "Fixture created note"));
+  const fullscreenToggle = container.querySelector('[aria-label="전체화면"]')!;
+  await click(fullscreenToggle);
+  expect(fullscreenToggle.getAttribute("aria-label")).toBe("전체화면 해제");
+  await act(async () =>
+    fullscreenToggle.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })),
+  );
+  expect(fullscreenToggle.getAttribute("aria-label")).toBe("전체화면");
+  expect(container.querySelector("form input")).toBe(input);
+  expect(input.value).toBe("Fixture created note");
   await click(container.querySelector('[aria-label="상세 닫기"]')!);
   await click(container.querySelector('[aria-label="개인 할 일 추가"]')!);
   expect(
@@ -371,6 +392,8 @@ it("opens the creation form, preserves its draft across dismissal, and submits K
   expect(
     container.querySelector('.task-detail-heading button[type="submit"]'),
   ).toBeNull();
+  await click(container.querySelector('[aria-label="전체화면"]')!);
+  expect(document.documentElement.style.overflowY).toBe("hidden");
   await act(async () => {
     submitButton.click();
     submitButton.click();
@@ -385,6 +408,7 @@ it("opens the creation form, preserves its draft across dismissal, and submits K
     false,
   );
   expect(container.querySelector("form")).toBeNull();
+  expect(document.documentElement.style.overflowY).toBe("");
 });
 
 it("opens an untagged personal memo through the Markdown renderer without another API request", async () => {
@@ -459,6 +483,58 @@ it("keeps assignment loading, failure, retry and structured content distinct, wi
   ).toBe(true);
   expect(loadDetail).toHaveBeenCalledTimes(2);
 });
+it("expands the same detail, restores its popover, and returns focus on close", async () => {
+  await act(async () => root.unmount());
+  const host = document.createElement("div");
+  document.body.append(host);
+  const shadow = host.attachShadow({ mode: "open" });
+  shadow.append(container);
+  root = createRoot(container);
+
+  const loadDetail = vi.fn<DetailLoader>().mockResolvedValue({
+    title: assignment.title,
+    due: assignment.due,
+    body: { kind: "text", value: "Loaded detail" },
+  });
+  await act(async () =>
+    root.render(<TodoPanel state={state} refresh={() => {}} loadDetail={loadDetail} />),
+  );
+  const opener = trigger(assignment.title);
+  await click(opener);
+  const dialog = container.querySelector<HTMLElement>('[role="dialog"]')!;
+  await vi.waitFor(() => expect(dialog.style.left).toBe("40px"));
+  const toggle = dialog.querySelector('[aria-label="전체화면"]')!;
+
+  await click(toggle);
+  expect(dialog.hasAttribute("data-fullscreen")).toBe(true);
+  expect(document.documentElement.style.overflowY).toBe("hidden");
+  expect(dialog.getAttribute("aria-modal")).toBe("true");
+  expect(toggle.getAttribute("aria-label")).toBe("전체화면 해제");
+  expect(shadow.activeElement).toBe(toggle);
+  expect(dialog.textContent).toContain("Loaded detail");
+
+  await click(toggle);
+  expect(dialog.hasAttribute("data-fullscreen")).toBe(false);
+  expect(document.documentElement.style.overflowY).toBe("");
+  expect(dialog.style.left).toBe("40px");
+  await click(toggle);
+  await act(async () =>
+    toggle.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Escape", bubbles: true, composed: true }),
+    ),
+  );
+  expect(container.querySelector('[role="dialog"]')).toBe(dialog);
+  expect(toggle.getAttribute("aria-label")).toBe("전체화면");
+  expect(loadDetail).toHaveBeenCalledOnce();
+
+  await click(toggle);
+  await click(dialog.querySelector('[aria-label="상세 닫기"]')!);
+  expect(container.querySelector('[role="dialog"]')).toBeNull();
+  await vi.waitFor(() => expect(shadow.activeElement).toBe(opener));
+  await click(opener);
+  expect(container.querySelector('[aria-label="전체화면"]')).not.toBeNull();
+});
+
 it("cancels requests on item changes and ignores a late result, then closes on source removal", async () => {
   const second = {
     ...assignment,

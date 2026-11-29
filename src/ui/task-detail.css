@@ -15,6 +15,36 @@
   min-height: 0;
   overflow: auto;
 }
+.task-detail[data-fullscreen] {
+  position: fixed;
+  inset: 0;
+  z-index: 2147483647;
+  /* Override Floating UI's anchored sizing while the dialog fills the viewport. */
+  width: auto !important;
+  max-height: none !important;
+  border: 0;
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+.task-detail[data-fullscreen] > svg {
+  display: none;
+}
+.task-detail[data-fullscreen] .task-detail-scroll {
+  flex: 1;
+  overscroll-behavior: contain;
+}
+.task-detail[data-fullscreen] .task-detail-heading {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: white;
+}
+.task-detail[data-fullscreen] .task-detail-content {
+  flex-shrink: 0;
+}
+.task-detail[data-fullscreen] .task-detail-body {
+  max-height: none;
+}
 .task-detail-heading {
   display: flex;
   align-items: center;
@@ -349,6 +379,29 @@
   grid-template-columns: minmax(0, 1fr);
   gap: 6px;
   min-width: 0;
+}
+.task-detail[data-fullscreen] .planner-form {
+  display: flex;
+  flex: 1 0 0;
+  flex-direction: column;
+}
+.task-detail[data-fullscreen] .planner-form > fieldset {
+  flex: 1;
+  grid-template-rows: auto auto 1fr;
+}
+.task-detail[data-fullscreen] .planner-form > button {
+  align-self: flex-start;
+}
+.task-detail[data-fullscreen] .planner-memo {
+  grid-template-rows: auto minmax(224px, 1fr);
+}
+.task-detail[data-fullscreen] .memo-editor {
+  /* UIW sets its resizable popover height inline. */
+  height: auto !important;
+  contain: size;
+}
+.task-detail[data-fullscreen] .memo-editor .w-md-editor-bar {
+  display: none;
 }
 .planner-field-heading {
   display: flex;

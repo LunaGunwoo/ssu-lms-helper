@@ -52,11 +52,14 @@ export function PlannerForm({
     formId = useId();
   const guard = useRef(false);
   const [error, setError] = useState("");
+  const [fullscreen, setFullscreen] = useState(false);
   const missingCourse =
     !!draft.courseId && !courses.some((c) => c.id === draft.courseId);
   const overLength = draft.title.trim().length > PLANNER_TITLE_LIMIT;
   return (
     <TaskPopover
+      fullscreen={fullscreen}
+      onFullscreenChange={setFullscreen}
       anchor={anchor}
       contentArea={contentArea}
       offsetX={null}

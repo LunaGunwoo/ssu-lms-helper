@@ -67,6 +67,7 @@ export function TaskDetailPopover({
   courses?: { id: string; name: string }[];
 }) {
   const headingId = useId();
+  const [fullscreen, setFullscreen] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deleteError, setDeleteError] = useState(false);
   const [editing, setEditing] = useState(() => editCache !== undefined || recoveredMemo !== undefined);
@@ -132,6 +133,8 @@ export function TaskDetailPopover({
   if (editing && row.type === "개인" && editActions && updateEdit)
     return (
       <PlannerEditor
+        fullscreen={fullscreen}
+        onFullscreenChange={setFullscreen}
         noteId={row.key.slice(8)}
         anchor={anchor}
         contentArea={contentArea}
@@ -153,6 +156,8 @@ export function TaskDetailPopover({
     );
   return (
     <TaskPopover
+      fullscreen={fullscreen}
+      onFullscreenChange={setFullscreen}
       anchor={anchor}
       contentArea={contentArea}
       offsetX={offsetX}

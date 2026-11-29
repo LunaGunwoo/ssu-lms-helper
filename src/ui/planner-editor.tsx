@@ -23,6 +23,8 @@ export function PlannerEditor({
   state,
   courses,
   finishEditing,
+  fullscreen,
+  onFullscreenChange,
 }: {
   noteId: string;
   anchor: HTMLButtonElement;
@@ -36,6 +38,8 @@ export function PlannerEditor({
   state: EditState | undefined;
   courses: { id: string; name: string }[];
   finishEditing: () => Promise<void>;
+  fullscreen: boolean;
+  onFullscreenChange: (fullscreen: boolean) => void;
 }) {
   const id = useId(),
     heading = useId(),
@@ -111,6 +115,8 @@ export function PlannerEditor({
   };
   return (
     <TaskPopover
+      fullscreen={fullscreen}
+      onFullscreenChange={onFullscreenChange}
       anchor={anchor}
       contentArea={contentArea}
       offsetX={offsetX}
