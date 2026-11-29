@@ -6,6 +6,7 @@ import {
   type DeleteActions,
 } from "../src/lms/planner-delete";
 import { startPlannerEditing, type EditActions } from "../src/lms/planner-edit";
+import { memoFileReference, readPlannerFileMemo } from "../src/lms/planner-file";
 import { startPlannerCreation } from "../src/lms/planner-create";
 import type { CreateActions } from "../src/ui/planner-form";
 import { logger } from "../src/logging";
@@ -120,10 +121,13 @@ export default defineContentScript({
         if (!editing) throw new Error("ACCOUNT_CHANGED");
         return editing.recheck(id);
       },
-      async saveMemoTask(id, details, offset, checked) {
+      clearFeedback(id) {
+        editing?.clearFeedback(id);
+      },
+      async saveMemoTask(id, details, offset, checked, memoBody) {
         if (!editing || state.deletions?.[id]?.saving || state.deletions?.[id]?.uncertain)
           return { status: "failed" };
-        return editing.saveMemoTask(id, details, offset, checked);
+        return editing.saveMemoTask(id, details, offset, checked, memoBody);
       },
     };
     let creation: ReturnType<typeof startPlannerCreation> | undefined;
@@ -247,16 +251,24 @@ export default defineContentScript({
         throw new LmsRequestError("ACCOUNT_CHANGED");
       const requestSignal = AbortSignal.any([signal, session.signal]);
       try {
-        if (row.type === "개인" && row.archiveMutationId) {
-          const entity = /^archive:(planner:[1-9]\d*)$/.exec(row.key)?.[1];
-          if (!entity || !row.archiveVersion) throw new LmsRequestError("INVALID_RESPONSE");
-          const key = sourceKey(entity);
-          const archive = await readStoredArchive(key, user.id, requestSignal, {
-            schemaVersion: row.archiveVersion,
-            mutationId: row.archiveMutationId,
-          });
-          if (!archive) throw new LmsRequestError("INVALID_RESPONSE");
-          const details = await readArchivedMemo(key, archive, user.id, requestSignal);
+        if (row.type === "개인") {
+          let details = row.details;
+          if (row.archiveMutationId) {
+            const entity = /^archive:(planner:[1-9]\d*)$/.exec(row.key)?.[1];
+            if (!entity || !row.archiveVersion) throw new LmsRequestError("INVALID_RESPONSE");
+            const key = sourceKey(entity);
+            const archive = await readStoredArchive(key, user.id, requestSignal, {
+              schemaVersion: row.archiveVersion,
+              mutationId: row.archiveMutationId,
+            });
+            if (!archive) throw new LmsRequestError("INVALID_RESPONSE");
+            details = await readArchivedMemo(key, archive, user.id, requestSignal);
+          }
+          const ref = memoFileReference(details);
+          if (ref) {
+            const { body, usage } = await readPlannerFileMemo(user, ref, requestSignal, true);
+            return { title: row.title, due: row.due, body: { kind: "text", value: body }, memoFileUsage: usage };
+          }
           const actual = await getCurrentUser(requestSignal);
           requestSignal.throwIfAborted();
           if (actual.id !== user.id || actual.loginId !== user.loginId)

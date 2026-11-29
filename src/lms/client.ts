@@ -261,6 +261,38 @@ function csrfToken(): string {
   throw new LmsRequestError("AUTH_REQUIRED");
 }
 
+export async function requestPersonalFileJson(
+  operation: { name: string; size: number; parentFolderPath: string } | { deleteId: string } | { deleteFolderId: string },
+  signal: AbortSignal,
+): Promise<unknown> {
+  const removal = "deleteId" in operation || "deleteFolderId" in operation;
+  const id = "deleteId" in operation ? operation.deleteId : "deleteFolderId" in operation ? operation.deleteFolderId : null;
+  if (removal && !lmsIdSchema.safeParse(id).success)
+    throw new LmsRequestError("INVALID_RESPONSE");
+  const path = removal
+    ? `/api/v1/${"deleteId" in operation ? "files" : "folders"}/${id}`
+    : "/api/v1/users/self/files";
+  const body = removal ? undefined : JSON.stringify({
+    name: operation.name,
+    size: operation.size,
+    content_type: "text/markdown",
+    parent_folder_path: operation.parentFolderPath,
+    on_duplicate: "rename",
+  });
+  try {
+    return (await requestJsonPage(path, signal, {
+      Accept: "application/json",
+      "Content-Type": "application/json",
+      "X-Requested-With": "XMLHttpRequest",
+      "X-CSRF-Token": csrfToken(),
+    }, { method: removal ? "DELETE" : "POST", ...(body === undefined ? {} : { body }) })).data;
+  } catch (error) {
+    if (error instanceof LmsRequestError && error.status === 403)
+      throw new LmsRequestError("REQUEST_FAILED", 403);
+    throw error;
+  }
+}
+
 export async function requestPlannerNote(
   input: {
     title: string;

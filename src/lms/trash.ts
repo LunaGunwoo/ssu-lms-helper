@@ -14,6 +14,7 @@ import {
 } from "./client";
 import { getCurrentUser, type CurrentUser } from "./current-user";
 import { noteSchema } from "./planner";
+import { memoFileReference, removePlannerMemoFile } from "./planner-file";
 
 const iso = z.iso.datetime({ offset: true });
 export function trashExpiry(deletedAt: string): string {
@@ -53,10 +54,15 @@ export const archiveSchema = z.discriminatedUnion("schemaVersion", [
 ]);
 type Archive = z.infer<typeof archiveSchema>;
 type ArchiveLocation = Pick<Archive, "schemaVersion" | "mutationId">;
-const summarySchema = archiveValue.omit({ linkedObjectType: true, linkedObjectId: true });
+const summarySchema = archiveValue.omit({ linkedObjectType: true, linkedObjectId: true })
+  .extend({ memoFileDetails: z.string().refine(details => !!memoFileReference(details)).optional() });
 const archiveReference = z.object({ mutationId: z.uuid(), summary: summarySchema });
 export function summarizeArchive(archive: Archive) {
-  return { mutationId: archive.mutationId, summary: summarySchema.parse(archive.value) };
+  const details = archive.value.details;
+  return { mutationId: archive.mutationId, summary: summarySchema.parse({
+    ...archive.value,
+    ...(details && memoFileReference(details) ? { memoFileDetails: details } : {}),
+  }) };
 }
 const archiveBodySchema = z.object({ userId: z.string(), mutationId: z.uuid(), details: z.string() });
 
@@ -317,6 +323,7 @@ export function startTrash(
       expiresAt: item.expiresAt,
     };
     if (lifecycle.value !== "expired") await writeArchiveLifecycle(key, expired, signal);
+    if (item.memoFileDetails) await removePlannerMemoFile(user, item.memoFileDetails, signal, true);
     const location = reference ? { schemaVersion: 3 as const, mutationId: reference.mutationId } : archive!;
     await finishArchiveCleanup(key, expired, location, user.id, signal, verify);
   });

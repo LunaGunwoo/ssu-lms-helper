@@ -173,7 +173,7 @@ it("retains a personal note draft on close, discards it on cancel, and applies o
     workflowState: "active",
     courseLocked: false,
   };
-  let latest = { ...state, plannerAccount: "fixture" };
+  let latest: PanelState = { ...state, plannerAccount: "fixture" };
   const save = vi.fn<EditActions["save"]>(async (_base, patch) => {
     const changed = { ...original, title: patch.title! };
     latest = {
@@ -187,10 +187,16 @@ it("retains a personal note draft on close, discards it on cancel, and applies o
     return { status: "saved", note: changed };
   });
   const read = vi.fn<EditActions["read"]>(async () => original);
+  const clearFeedback = vi.fn(() => {
+    latest = { ...latest, edits: {} };
+    render();
+  });
   const actions: EditActions = {
     read,
     save,
     recheck: vi.fn(),
+    clearFeedback,
+    saveMemoTask: vi.fn(),
   };
   const render = () =>
     root.render(
@@ -218,16 +224,26 @@ it("retains a personal note draft on close, discards it on cancel, and applies o
   expect(
     (container.querySelector(".planner-submit") as HTMLButtonElement).disabled,
   ).toBe(true);
+  const unchangedHint = container.querySelector('[role="tooltip"]')!;
+  expect(unchangedHint.textContent?.trim()).toBe("변경 사항이 없습니다.");
+  expect(container.querySelector(".planner-save-action")?.getAttribute("aria-describedby")).toBe(unchangedHint.id);
   const memoInput = () => container.querySelector<HTMLTextAreaElement>("form textarea")!;
   await act(async () => {
     const input = memoInput();
     Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(input, "Unsaved memo draft");
     input.dispatchEvent(new Event("input", { bubbles: true }));
   });
-  save.mockResolvedValueOnce({ status: "failed" });
+  expect(container.querySelector(".planner-save-hint")).toBeNull();
+  const failureMessage = "메모를 저장하지 못했습니다. 다시 시도하거나 ‘개인 파일 (.md)’로 바꿔 저장해 보세요.";
+  save.mockImplementationOnce(async () => {
+    latest = { ...latest, edits: { "1": { saving: false, uncertain: false, message: failureMessage } } };
+    render();
+    return { status: "failed" };
+  });
   await click(container.querySelector(".planner-submit")!);
   expect(save).toHaveBeenCalledExactlyOnceWith(original, { details: "Unsaved memo draft" });
   expect(memoInput().value).toBe("Unsaved memo draft");
+  expect(container.querySelector("form")?.textContent).toContain(failureMessage);
   await changeTitle("Discard this draft");
   await click(container.querySelector('[aria-label="상세 닫기"]')!);
   let finishRead!: (note: EditableNote) => void;
@@ -238,6 +254,7 @@ it("retains a personal note draft on close, discards it on cancel, and applies o
   expect(memoInput().value).toBe("Unsaved memo draft");
   const submit = container.querySelector<HTMLButtonElement>(".planner-submit")!;
   expect(submit.disabled).toBe(true);
+  expect(container.querySelector(".planner-save-hint")).toBeNull();
   expect(container.textContent).not.toContain("편집 중인 메모를 저장한 뒤 체크할 수 있습니다.");
   await act(async () => finishRead(original));
   expect(submit.disabled).toBe(false);
@@ -246,14 +263,17 @@ it("retains a personal note draft on close, discards it on cancel, and applies o
   expect(cancel.type).toBe("button");
   await click(cancel);
   expect(save).toHaveBeenCalledOnce();
+  expect(clearFeedback).toHaveBeenCalledExactlyOnceWith("1");
   expect(container.querySelector("form")).toBeNull();
   expect(container.querySelector('[role="dialog"] h3')?.textContent).toBe(note.title);
+  expect(container.querySelector('[role="dialog"]')?.textContent).not.toContain(failureMessage);
   await click(container.querySelector('[aria-label="상세 닫기"]')!);
   await click(trigger(note.title));
   expect(container.querySelector("form")).toBeNull();
   await click(container.querySelector('[aria-label="개인 할 일 수정"]')!);
   expect(titleInput().value).toBe(note.title);
   expect(memoInput().value).toBe(original.details);
+  expect(container.querySelector("form")?.textContent).not.toContain(failureMessage);
   await changeTitle("Edited");
   await click(container.querySelector(".planner-submit")!);
   expect(save).toHaveBeenCalledTimes(2);
@@ -284,7 +304,7 @@ it("opens the recovered creation memo in the existing note editor and discards i
       state={{ ...state, plannerAccount: "fixture", creation: { ...creation, memoRecovery } }}
       refresh={() => {}}
       createActions={{ submit: vi.fn(), recheck: vi.fn(), clearMemoRecovery }}
-      editActions={{ read, save, recheck: vi.fn() }}
+      editActions={{ read, save, recheck: vi.fn(), clearFeedback: vi.fn() }}
     />,
   );
   await act(async () => render({ "1": recovery }));
@@ -743,4 +763,113 @@ it("reads a scoped archive body only when opening its detail", async () => {
     expect.any(AbortSignal),
   );
   expect(container.querySelector('[role="dialog"] strong')?.textContent).toBe("Archived body");
+});
+
+it.each([
+  { archived: false, bytes: 12091, quota: { quota_used: 33075, quota: 500 * 1024 ** 2 }, summary: "32.3 KB / 500 MB" },
+  { archived: true, bytes: 256, quota: { quota_used: 512, quota: 1024 }, summary: "512 B / 1 KB" },
+  { archived: false, bytes: 256, quota: null, summary: "용량 확인 불가" },
+  { archived: false, bytes: 256, quota: { quota_used: 1025, quota: 1024 }, summary: "1 KB / 1 KB" },
+])("keeps file usage in the fixed footer ($archived, $bytes bytes, quota $quota)", async ({ archived, bytes, quota, summary }) => {
+  const fileHref = "https://canvas.ssu.ac.kr/files/23/download";
+  const fileNote = { ...note, details: `메모 파일: ${fileHref}#ssu-lms-helper-memo=5543deab-b940-4208-82b5-428bf33c1000` };
+  const due = { kind: "known", at: "2026-11-20T00:00:00Z" } as const;
+  const latest: PanelState = {
+    ...state,
+    planner: { status: "confirmed", rows: [fileNote] },
+    trash: { status: "confirmed", pending: 0, items: [{
+      id: "1", entityId: "planner:1", userId: "42", title: note.title, details: null,
+      courseId: null, markedComplete: false, due,
+      archiveMutationId: "00000000-0000-4000-8000-000000000001", archiveVersion: 3,
+      deletedAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 86400000).toISOString(),
+    }] },
+  };
+  const loadDetail: DetailLoader = async () => ({
+    title: note.title, due, body: { kind: "text", value: "# File Markdown" },
+    memoFileUsage: { bytes, quota },
+  });
+  const restore = vi.fn();
+  const restoreActions = { restore, recheck: vi.fn(), connect: vi.fn(), retry: vi.fn() };
+  await act(async () => root.render(
+    <TodoPanel state={latest} refresh={() => {}} loadDetail={loadDetail}
+      {...(archived ? { restoreActions } : {})} />,
+  ));
+  if (archived) await click(container.querySelectorAll('[role="tab"]')[2]!);
+  await click(trigger(note.title));
+  const description = container.querySelector(".task-detail-description")!;
+  expect(description.children).toHaveLength(2);
+  expect(description.firstElementChild?.textContent).toBe("세부 정보");
+  const cell = description.lastElementChild!;
+  expect(cell.textContent).not.toContain("내 파일 열기");
+  expect(cell.querySelector(".task-detail-body h1")?.textContent).toBe("File Markdown");
+  const footer = container.querySelector(".task-detail-footer")!;
+  expect(footer.closest(".task-detail-scroll")).toBeNull();
+  const manage = footer.querySelector("a")!;
+  expect(manage.getAttribute("aria-label")).toBe("내 파일 열기");
+  expect(manage.textContent?.trim()).toBe("");
+  expect(manage.querySelector("svg")?.getAttribute("width")).toBe("14");
+  expect(manage.href).toBe("https://canvas.ssu.ac.kr/files");
+  expect(manage.target).toBe("_blank");
+  expect(manage.nextElementSibling?.matches(".task-file-quota")).toBe(true);
+  expect(manage.nextElementSibling?.textContent).toBe(summary);
+  const meter = footer.querySelector<HTMLElement>(".task-file-meter")!;
+  expect(meter.tabIndex).toBe(0);
+  if (quota) {
+    expect(meter.getAttribute("role")).toBe("meter");
+    expect(meter.getAttribute("aria-valuemax")).toBe(String(quota.quota));
+    const used = Math.min(quota.quota_used, quota.quota);
+    expect(meter.getAttribute("aria-valuenow")).toBe(String(used));
+    const segments = [...meter.querySelectorAll("span")];
+    const scale = Math.max(quota.quota, quota.quota_used);
+    expect(segments.map(el => Number(el.style.flexGrow))).toEqual([
+      bytes / scale, (quota.quota_used - bytes) / scale, (quota.quota - used) / scale,
+    ]);
+    expect(meter.getAttribute("aria-valuetext")).toContain("나머지 파일");
+    expect(meter.getAttribute("aria-valuetext")).toContain("남은 공간");
+    if (bytes === 12091) {
+      expect(meter.getAttribute("aria-valuetext")).toContain("현재 할 일 11.8 KB (12,091 B)");
+      expect(footer.querySelector(".task-file-tooltip")).toBeNull();
+      await act(async () => manage.focus());
+      expect(footer.querySelector(".task-file-tooltip")?.textContent).toBe("내 파일 열기");
+      await act(async () => manage.blur());
+
+      const card = () => footer.querySelector(".task-file-usage-card");
+      await act(async () => meter.parentElement!.dispatchEvent(new MouseEvent("mouseenter")));
+      expect(card()).toBeNull();
+      const other = meter.querySelector(".task-file-meter-other")!;
+      const free = meter.querySelector(".task-file-meter-free")!;
+      await act(async () => {
+        other.dispatchEvent(new MouseEvent("mouseover", { bubbles: true, clientX: 105 }));
+        meter.dispatchEvent(new MouseEvent("mouseenter", { clientX: 105 }));
+      });
+      expect(card()?.textContent).toContain("나머지 파일20.5 KB");
+      expect(card()?.textContent).not.toContain("현재 할 일");
+      await act(async () => other.dispatchEvent(new MouseEvent("mouseout", { bubbles: true, relatedTarget: free })));
+      expect(card()?.textContent).toContain("남은 공간");
+      expect(card()?.textContent).toContain("추가로 저장할 수 있는 용량");
+      await act(async () => meter.dispatchEvent(new MouseEvent("mouseleave")));
+      expect(card()).toBeNull();
+    }
+  } else {
+    expect(meter.getAttribute("aria-label")).toContain("용량 확인 불가");
+    expect(meter.hasAttribute("aria-valuenow")).toBe(false);
+    expect(meter.children).toHaveLength(0);
+  }
+  await act(async () => meter.focus());
+  expect(footer.querySelectorAll(".task-file-tooltip")).toHaveLength(1);
+  const card = footer.querySelector(".task-file-usage-card")!;
+  expect(card.textContent).not.toContain(summary);
+  const segment = card.querySelector(".task-file-usage-segment");
+  expect(segment?.querySelector("span")?.textContent).toBe("현재 할 일");
+  expect(card.textContent).not.toContain("나머지 파일");
+  expect(card.textContent).not.toContain("남은 공간");
+  if (bytes === 12091) {
+    expect(segment?.querySelector("strong")?.textContent).toBe("11.8 KB");
+  }
+  if (archived) {
+    const button = footer.lastElementChild as HTMLButtonElement;
+    expect(button.textContent).toBe("복원");
+    await click(button);
+    expect(restore).toHaveBeenCalledExactlyOnceWith("planner:1");
+  }
 });

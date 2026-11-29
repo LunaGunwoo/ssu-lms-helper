@@ -13,6 +13,7 @@ export type PlannerDraft = {
   date: string;
   courseId: string;
   details: string;
+  memoStorage?: "canvas" | "file";
 };
 export const newPlannerDraft = (): PlannerDraft => ({
   title: "",
@@ -102,6 +103,7 @@ export function PlannerForm({
                   details: draft.details,
                   todoDate: koreaInput(draft.date),
                   courseId: draft.courseId || null,
+                  ...(draft.memoStorage === "file" ? { memoStorage: "file" as const } : {}),
                 },
                 state.unresolved.length > 0,
               )
@@ -166,6 +168,7 @@ export function PlannerFields({
 }) {
   const titleId = useId();
   const memoId = useId();
+  const fileMemo = draft.memoStorage === "file";
   const titleLength = draft.title.trim().length;
   const missingCourse =
     !!draft.courseId && !courses.some((c) => c.id === draft.courseId);
@@ -218,6 +221,22 @@ export function PlannerFields({
       <div className="planner-memo">
         <div className="planner-field-heading">
           <label htmlFor={memoId}>메모</label>
+          <div className="planner-memo-storage">
+            {fileMemo && (
+              <small id={memoId + "-storage-hint"}>
+                캘린더에 할 일이 표시되며 메모는 내 파일 용량을 사용합니다.
+              </small>
+            )}
+            <select
+              aria-label="메모 저장 위치"
+              aria-describedby={fileMemo ? memoId + "-storage-hint" : undefined}
+              value={draft.memoStorage ?? "canvas"}
+              onChange={e => update({ ...draft, memoStorage: e.target.value === "file" ? "file" : "canvas" })}
+            >
+              <option value="canvas">Canvas 메모</option>
+              <option value="file">개인 파일 (.md)</option>
+            </select>
+          </div>
         </div>
         <PlannerMemoEditor id={memoId} details={draft.details}
           disabled={disabled} update={details => update({ ...draft, details })} />

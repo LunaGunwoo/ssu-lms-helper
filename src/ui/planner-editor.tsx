@@ -1,7 +1,6 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { TaskPopover } from "./task-popover";
 import { PlannerFields, type PlannerDraft } from "./planner-form";
-import { readPlannerMemo } from "../lms/planner-memo";
 import {
   deriveNotePatch,
   editDraft,
@@ -55,10 +54,14 @@ export function PlannerEditor({
           const draft = editDraft(note);
           update({ base: note, draft: { ...draft, details: recoveredMemo ?? draft.details } });
         }
-        else if (cache.draft.details === readPlannerMemo(cache.base.details) && cache.base.details !== note.details) {
+        else if (cache.draft.details === editDraft(cache.base).details &&
+          (cache.draft.memoStorage ?? "canvas") === (editDraft(cache.base).memoStorage ?? "canvas") &&
+          (cache.base.details !== note.details || cache.base.memoBody !== note.memoBody)) {
+          const latest = editDraft(note);
+          const { memoBody: _, ...base } = cache.base;
           update({
-            base: { ...cache.base, details: note.details },
-            draft: { ...cache.draft, details: readPlannerMemo(note.details) },
+            base: { ...base, details: note.details, ...(note.memoBody === undefined ? {} : { memoBody: note.memoBody }) },
+            draft: { ...cache.draft, details: latest.details, memoStorage: latest.memoStorage ?? "canvas" },
           });
         }
         setLoaded(true);
@@ -93,15 +96,12 @@ export function PlannerEditor({
           ...courses,
         ]
       : courses;
-  const disabled =
-    !loaded ||
-    !cache ||
-    state?.saving ||
-    state?.uncertain ||
-    invalid ||
-    unavailableCourse ||
-    !patch ||
-    !Object.keys(patch).length;
+  const readyToSave = loaded && cache !== undefined && !state?.saving &&
+    !state?.uncertain && !invalid && !unavailableCourse && patch !== undefined;
+  const hasChanges = !!patch && Object.keys(patch).length > 0;
+  const disabled = !readyToSave || !hasChanges;
+  const unchanged = readyToSave && !hasChanges;
+  const unchangedHint = `${form}-unchanged`;
   const finish = async () => {
     try {
       await finishEditing();
@@ -130,14 +130,22 @@ export function PlannerEditor({
           >
             취소
           </button>
-          <button
-            className="planner-submit"
-            type="submit"
-            form={form}
-            disabled={!!disabled}
+          <span
+            className="planner-save-action"
+            tabIndex={unchanged ? 0 : undefined}
+            role={unchanged ? "group" : undefined}
+            aria-label={unchanged ? "저장" : undefined}
+            aria-describedby={unchanged ? unchangedHint : undefined}
           >
-            {state?.saving ? "저장 중" : "저장"}
-          </button>
+            <button className="planner-submit" type="submit" form={form} disabled={disabled}>
+              {state?.saving ? "저장 중" : "저장"}
+            </button>
+            {unchanged && (
+              <span id={unchangedHint} className="planner-save-hint" role="tooltip">
+                변경 사항이 없습니다.
+              </span>
+            )}
+          </span>
         </>
       }
       inputFocus
@@ -149,6 +157,7 @@ export function PlannerEditor({
           event.preventDefault();
           if (guard.current || disabled || !cache || !patch) return;
           guard.current = true;
+          setMessage("");
           try {
             const result = await actions.save(cache.base, patch);
             if (result.status === "saved") await finish();
@@ -176,7 +185,9 @@ export function PlannerEditor({
           <p role="status">{message || "원본을 불러오는 중입니다."}</p>
         )}
         {cache && message && <p role="alert">{message}</p>}
-        {state?.message && <p role="status">{state.message}</p>}
+        {state?.message && (state.uncertain || state.source !== "checklist") && (
+          <p role="status">{state.message}</p>
+        )}
         {unavailableCourse && (
           <p role="alert">현재 선택 학기의 과목이나 공통을 선택해 주세요.</p>
         )}

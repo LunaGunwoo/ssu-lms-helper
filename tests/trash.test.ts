@@ -3,6 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 vi.mock("../src/lms/client", async (original) => ({
   ...(await original<typeof import("../src/lms/client")>()),
   requestTrashCollection: vi.fn(),
+  requestPersonalFileJson: vi.fn(),
   requestPlannerArchive: vi.fn(),
   requestPlannerArchiveBody: vi.fn(),
   requestPlannerArchiveRecord: vi.fn(),
@@ -25,6 +26,7 @@ import {
   requestPlannerArchive,
   requestPlannerArchiveBody,
   requestPlannerArchiveRecord,
+  requestPersonalFileJson,
   deleteExpiredArchive,
   getJsonPage,
 } from "../src/lms/client";
@@ -230,6 +232,40 @@ it("does not purge when the original note is active or a lifecycle changed", asy
   await run();
   expect(latest.pending).toBe(1);
   expect(deleteExpiredArchive).not.toHaveBeenCalled();
+});
+
+it("keeps file memos during the restore window and purges only unreferenced managed files at expiry", async () => {
+  const folder = "5543deab-b940-4208-82b5-428bf33c1000";
+  const details = (id: number) => `메모 파일: https://canvas.ssu.ac.kr/files/${id}/download#ssu-lms-helper-memo=${folder}`;
+  const record = archiveSchema.parse({ ...snapshot, schemaVersion: 3, value: { ...snapshot.value, details: details(21) } });
+  lifecycle = { ...lifecycle, archive: summarizeArchive(record) };
+  const note = { user_id: "42", title: "Fixture", todo_date: null };
+  const files = [
+    { id: 21, folder_id: 10, display_name: "memo-00000000-0000-4000-8000-000000000001.md", size: 15 },
+    { id: 22, folder_id: 10, display_name: "memo-00000000-0000-4000-8000-000000000002.md", size: 20 },
+    { id: 23, folder_id: 10, display_name: "my-other-file.md", size: 50 },
+  ];
+  vi.mocked(getJsonPage).mockImplementation(async path => {
+    const url = new URL(path, "https://canvas.ssu.ac.kr");
+    const data = url.pathname.endsWith(folder)
+      ? [{ id: 10, context_id: "42", context_type: "User", full_name: `my files/ssu-lms-helper/todos/${folder}` }]
+      : url.pathname === "/api/v1/folders/10/files" ? files
+      : url.pathname === "/api/v1/planner_notes"
+        ? [{ ...note, id: "2", workflow_state: "active", details: details(22) }]
+        : { ...note, id: "1", workflow_state: "deleted" };
+    return { url: url.href, link: null, data };
+  });
+  vi.mocked(requestPersonalFileJson).mockResolvedValue({ id: 21 });
+  vi.mocked(requestPlannerArchiveRecord).mockResolvedValue({ data: record });
+  vi.setSystemTime(new Date("2026-10-30T00:00:00Z"));
+  const { api } = await run();
+  expect(latest.items).toHaveLength(1);
+  expect(requestPersonalFileJson).not.toHaveBeenCalled();
+
+  vi.setSystemTime(new Date("2026-11-15T00:00:00Z"));
+  await api.refresh();
+  expect(requestPersonalFileJson).toHaveBeenCalledExactlyOnceWith({ deleteId: "21" }, controller.signal);
+  expect(lifecycle).toMatchObject({ value: "expired", archiveCleaned: true });
 });
 it("keeps prior data on fetch failure", async () => {
   lifecycle.updatedAt = "2026-11-01T00:00:00Z";

@@ -18,6 +18,7 @@ it.each([[false,false,false],[true,false,false],[false,true,false],[false,false,
   const data:Record<string,any>={}, calls:string[]=[];
   const prefix='/api/v1/users/self/custom_data/ssu_lms_todo/v1/';
   let rejectNextEdit = false;
+  let rejectedEditRedirect: RequestRedirect | undefined;
   vi.stubGlobal('fetch',vi.fn(async(input:string,init:RequestInit={})=>{
     const url=new URL(input),p=url.pathname,method=init.method??'GET';calls.push(method+' '+p);let out:any,status=200;
     if(p==='/api/v1/users/self/profile')out={id:42,login_id:'fixture'};
@@ -42,8 +43,8 @@ it.each([[false,false,false],[true,false,false],[false,true,false],[false,false,
       if (method === 'PUT') {
         if (rejectNextEdit) {
           rejectNextEdit = false;
-          expect(init.redirect).toBe('error');
-          throw new TypeError('Redirect rejected');
+          rejectedEditRedirect = init.redirect;
+          throw new TypeError('Redirect blocked by fetch');
         }
         Object.assign(out, JSON.parse(init.body as string));
       }
@@ -72,7 +73,8 @@ it.each([[false,false,false],[true,false,false],[false,true,false],[false,false,
       rejectNextEdit = true;
       expect(await editing.save(base, { details })).toEqual({ status: 'failed' });
       expect(notes[0].details).toBe(original);
-      expect(editState).toMatchObject({ uncertain: false, message: expect.stringContaining('입력한 내용은 유지됩니다') });
+      expect(rejectedEditRedirect).toBe('error');
+      expect(editState).toMatchObject({ uncertain: false, message: '메모를 저장하지 못했습니다. 다시 시도하거나 ‘개인 파일 (.md)’로 바꿔 저장해 보세요.' });
       expect(calls.filter(call => call === 'PUT /api/v1/planner_notes/1')).toHaveLength(1);
       expect(await editing.save(base, { details })).toMatchObject({ status: 'saved', note: { details } });
       calls.length = 0;

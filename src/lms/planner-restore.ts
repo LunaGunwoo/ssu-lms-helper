@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { browser } from 'wxt/browser';
 import { accountKey, sourceKey } from '../personal/model';
 import { bindingSchema, plannerEntities, withPlannerLock } from './planner-binding';
+import { checkPlannerMemoFile, memoFileReference } from './planner-file';
 import {
     archiveSchema, finishArchiveCleanup, lifecycleSchema, readArchivedMemo,
     readStoredArchive, summarizeArchive, trashExpiry,
@@ -130,6 +131,8 @@ export function startPlannerRestore(user: CurrentUser, signal: AbortSignal, publ
         const details = r.archivedDetails ?? v.details;
         if (v.due.kind !== 'known' || details === null)
             throw new LmsRequestError('INVALID_RESPONSE');
+        const file = memoFileReference(details);
+        if (file) await checkPlannerMemoFile(user, file, signal);
         if (!prepared) {
         const existing = lifecycleSchema.parse(await read(r.entityId, 'lifecycle'));
         if (!(existing.value === 'deleted' && existing.mutationId === r.archive.mutationId) && !(existing.value === 'restoring' && existing.mutationId === r.requestId))

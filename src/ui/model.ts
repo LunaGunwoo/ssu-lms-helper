@@ -9,6 +9,7 @@ import type { PersonalView } from "../personal/model";
 import { sourceLink, type VideoLinkContext } from "../lms/source-links";
 import type { PlannerNote } from "../lms/planner";
 import { taskCheckState, type CheckOperations } from "./task-checks";
+import type { MemoFileUsage } from "../lms/planner-file";
 
 export type TaskRow = {
   key: string;
@@ -36,6 +37,7 @@ export type TaskDetail = {
   due: TaskRow["due"];
   body: { kind: "html" | "text"; value: string };
   restricted?: boolean;
+  memoFileUsage?: MemoFileUsage;
 };
 export type DetailLoader = (
   row: TaskRow,

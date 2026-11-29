@@ -3,11 +3,16 @@ import type { DeleteActions } from "../lms/planner-delete";
 import { PlannerEditor, type EditDraft } from "./planner-editor";
 import type { EditActions, EditState } from "../lms/planner-edit";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
-import { RefreshCw, Pencil, Trash2 } from "lucide-react";
+import { FileUp, Files, HardDrive, RefreshCw, Pencil, Trash2 } from "lucide-react";
+import {
+  autoUpdate, flip, offset, shift, useClientPoint, useFloating, useFocus,
+  useHover, useInteractions,
+} from "@floating-ui/react";
 import { TaskPopover } from "./task-popover";
 import { LmsRequestError } from "../lms/client";
 import { assignmentBody } from "./detail-content";
 import { readPlannerMemo, toggleMemoTask } from "../lms/planner-memo";
+import { memoFileReference } from "../lms/planner-file";
 import { MemoMarkdown } from "./memo-markdown";
 import {
   formatTime,
@@ -19,7 +24,7 @@ import "./task-detail.css";
 
 type Result =
   | { status: "loading" }
-  | { status: "ready"; detail: TaskDetail }
+  | { status: "ready"; detail: TaskDetail; key: string }
   | { status: "failed"; message: string };
 export function TaskDetailPopover({
   row,
@@ -67,15 +72,17 @@ export function TaskDetailPopover({
   const [editing, setEditing] = useState(() => editCache !== undefined || recoveredMemo !== undefined);
   const [result, setResult] = useState<Result>({ status: "loading" });
   const [retry, setRetry] = useState(0);
+  const fileDetails = row.type === "개인" && memoFileReference(row.details) ? row.details : undefined;
+  const detailKey = row.archiveMutationId ?? fileDetails ?? row.key;
   useEffect(() => {
-    if (row.type !== "과제" && !row.archiveMutationId) return;
+    if (row.type !== "과제" && !row.archiveMutationId && !fileDetails) return;
     const controller = new AbortController();
     setResult({ status: "loading" });
     void (async () => {
       try {
         if (!loadDetail) throw new Error("DETAIL_UNAVAILABLE");
         const detail = await loadDetail(row, controller.signal);
-        if (!controller.signal.aborted) setResult({ status: "ready", detail });
+        if (!controller.signal.aborted) setResult({ status: "ready", detail, key: detailKey });
       } catch (error) {
         if (!controller.signal.aborted)
           setResult({
@@ -85,20 +92,22 @@ export function TaskDetailPopover({
                 ? "이 과제에 접근할 수 없습니다."
                 : row.type === "과제" && error instanceof LmsRequestError && error.status === 404
                   ? "이 과제를 찾을 수 없습니다."
-                  : "세부 정보를 불러오지 못했습니다.",
+                  : fileDetails && error instanceof LmsRequestError && error.status === 404
+                    ? "내 파일에서 메모를 찾을 수 없습니다."
+                    : "세부 정보를 불러오지 못했습니다.",
           });
       }
     })();
     return () => controller.abort();
-  }, [row.key, row.type, row.archiveMutationId, loadDetail, retry]);
+  }, [row.key, row.type, row.archiveMutationId, fileDetails, detailKey, loadDetail, retry]);
   const detail: TaskDetail | undefined =
-    row.type === "개인" && !row.archiveMutationId
+    row.type === "개인" && !row.archiveMutationId && !fileDetails
       ? {
           title: row.title,
           due: row.due,
           body: { kind: "text", value: row.details },
         }
-      : result.status === "ready"
+      : result.status === "ready" && result.key === detailKey
         ? result.detail
         : undefined;
   const html = useMemo(
@@ -111,6 +120,8 @@ export function TaskDetailPopover({
   const memo = row.type === "개인" && detail && !detail.restricted && detail.body.kind === "text"
     ? detail.body.value
     : undefined;
+  const memoFileUsage = detail?.memoFileUsage;
+  const showFileFooter = memoFileUsage && !confirmDelete;
   const date = detail?.due ?? row.due;
   const dateText =
     date.kind === "known"
@@ -134,6 +145,7 @@ export function TaskDetailPopover({
         courses={courses}
         finishEditing={async () => {
           if (recoveredMemo !== undefined) await clearMemoRecovery?.(row.key.slice(8));
+          editActions.clearFeedback(row.key.slice(8));
           updateEdit(undefined);
           setEditing(false);
         }}
@@ -156,7 +168,20 @@ export function TaskDetailPopover({
         )
       }
       close={close}
-      footerAction={restoreActions ? <button className="planner-submit" disabled={row.restoring || restoreState?.saving || restoreState?.uncertain || row.due.kind !== "known"} onClick={() => void restoreActions.restore(row.key.slice(8))}>{restoreState?.saving ? "복원 중" : "복원"}</button> : undefined}
+      footerAction={showFileFooter || restoreActions ? (
+        <>
+          {showFileFooter && <MemoFileFooter usage={memoFileUsage} />}
+          {restoreActions && (
+            <button
+              className="planner-submit"
+              disabled={row.restoring || restoreState?.saving || restoreState?.uncertain || row.due.kind !== "known"}
+              onClick={() => void restoreActions.restore(row.key.slice(8))}
+            >
+              {restoreState?.saving ? "복원 중" : "복원"}
+            </button>
+          )}
+        </>
+      ) : undefined}
       headerAction={
         row.type === "개인" ? (
           <>
@@ -259,7 +284,7 @@ export function TaskDetailPopover({
           <div className="task-detail-description">
             <span>세부 정보</span>
             {memo !== undefined ? (
-              <PersonalMemo details={memo} noteId={row.key.slice(8)}
+              <PersonalMemo details={memo} fileDetails={fileDetails} isFileMemo={!!memoFileUsage} noteId={row.key.slice(8)}
                 actions={restoreActions ? undefined : editActions} state={editState}
                 locked={mutationBusy} />
             ) : <div className="task-detail-body">
@@ -300,8 +325,142 @@ export function TaskDetailPopover({
   );
 }
 
-function PersonalMemo({ details, noteId, actions, state, locked }: {
+function formatBytes(bytes: number, exact = false): string {
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  const index = bytes > 0 ? Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), units.length - 1) : 0;
+  const value = bytes / 1024 ** index;
+  const display = `${value.toLocaleString("ko-KR", { maximumFractionDigits: 1 })} ${units[index]}`;
+  return exact && Number(value.toFixed(1)) !== value ? `${display} (${bytes.toLocaleString("ko-KR")} B)` : display;
+}
+
+function useFileTooltip(open: boolean, setOpen: (open: boolean) => void, visibleOnly = false) {
+  const [pointerX, setPointerX] = useState<number | null>(null);
+  const { refs, floatingStyles, context, isPositioned } = useFloating({
+    open,
+    onOpenChange(next, event, reason) {
+      setOpen(next);
+      if (next && reason === "hover" && event && "clientX" in event && typeof event.clientX === "number") {
+        setPointerX(event.clientX);
+      } else {
+        setPointerX(null);
+        refs.setPositionReference(refs.domReference.current);
+      }
+    },
+    placement: "top",
+    strategy: "fixed",
+    middleware: [offset(6), flip({ padding: 6 }), shift({ padding: 6 })],
+    whileElementsMounted: autoUpdate,
+  });
+  const hover = useHover(context, { mouseOnly: true });
+  const focus = useFocus(context, { visibleOnly });
+  const clientPoint = useClientPoint(context, { axis: "x", x: pointerX, enabled: pointerX !== null });
+  const { getReferenceProps } = useInteractions([hover, focus, clientPoint]);
+  return {
+    open,
+    followsPointer: pointerX !== null,
+    anchor: {
+      ...getReferenceProps({
+        onMouseMove(event) {
+          if (!open) return;
+          if (pointerX === null) context.onOpenChange(true, event.nativeEvent, "hover");
+          else setPointerX(event.clientX);
+        },
+      }),
+      ref: refs.setReference,
+    },
+    tooltip: {
+      ref: refs.setFloating,
+      style: { ...floatingStyles, visibility: isPositioned ? "visible" as const : "hidden" as const },
+    },
+  };
+}
+
+function MemoFileFooter({ usage }: { usage: NonNullable<TaskDetail["memoFileUsage"]> }) {
+  const [activeTip, setActiveTip] = useState<"manage" | "usage" | null>(null);
+  const [hoveredSegment, setHoveredSegment] = useState(0);
+  const changeTip = (target: "manage" | "usage", open: boolean) => {
+    setActiveTip(current => open ? target : current === target ? null : current);
+  };
+  const manageTip = useFileTooltip(activeTip === "manage", open => changeTip("manage", open));
+  const usageTip = useFileTooltip(activeTip === "usage", open => changeTip("usage", open), true);
+  const { bytes, quota: snapshot } = usage;
+  const quota = snapshot && snapshot.quota > 0 && bytes <= snapshot.quota_used ? snapshot : null;
+  const visibleUsed = quota ? Math.min(quota.quota_used, quota.quota) : 0;
+  const remaining = quota ? quota.quota - visibleUsed : 0;
+  const scale = quota ? Math.max(quota.quota, quota.quota_used) : 1;
+  const segments = [
+    { key: "memo", label: "현재 할 일", bytes, description: "이 할 일의 파일이 사용하는 용량", Icon: FileUp },
+    { key: "other", label: "나머지 파일", bytes: quota ? quota.quota_used - bytes : 0, description: "내 파일의 다른 항목이 사용하는 용량", Icon: Files },
+    { key: "free", label: "남은 공간", bytes: remaining, description: "추가로 저장할 수 있는 용량", Icon: HardDrive },
+  ] as const;
+  const segment = (quota && usageTip.followsPointer ? segments[hoveredSegment] : undefined) ?? segments[0];
+  const quotaLabel = quota ? `${formatBytes(quota.quota_used)} / ${formatBytes(quota.quota)}` : "용량 확인 불가";
+  const amounts = [
+    `현재 할 일 ${formatBytes(bytes, true)}`,
+    ...(quota ? [
+      `나머지 파일 ${formatBytes(segments[1].bytes, true)}`,
+      `남은 공간 ${formatBytes(remaining, true)}`,
+      `내 파일 ${formatBytes(quota.quota_used, true)} / ${formatBytes(quota.quota, true)}`,
+    ] : ["용량 확인 불가"]),
+  ];
+  const description = amounts.join(" · ");
+  return (
+    <div className="task-file-footer">
+      <a
+        {...manageTip.anchor}
+        className="task-file-manage"
+        href="https://canvas.ssu.ac.kr/files"
+        target="_blank"
+        rel="noopener noreferrer"
+        aria-label="내 파일 열기"
+      >
+        <HardDrive size={14} aria-hidden="true" />
+      </a>
+      <span className="task-file-quota" aria-hidden="true">{quotaLabel}</span>
+      {manageTip.open && (
+        <div {...manageTip.tooltip} className="task-file-tooltip" aria-hidden="true">내 파일 열기</div>
+      )}
+      <div className="task-file-usage">
+        <div
+          {...usageTip.anchor}
+          className="task-file-meter"
+          data-unavailable={!quota || undefined}
+          tabIndex={0}
+          role={quota ? "meter" : "img"}
+          aria-label={quota ? "내 파일 사용량" : description}
+          aria-valuemin={quota ? 0 : undefined}
+          aria-valuemax={quota?.quota}
+          aria-valuenow={quota ? visibleUsed : undefined}
+          aria-valuetext={quota ? description : undefined}
+        >
+          {quota && segments.map((part, index) => (
+            <span
+              key={part.key}
+              className={`task-file-meter-${part.key}`}
+              style={{ flexGrow: part.bytes / scale }}
+              onMouseEnter={() => setHoveredSegment(index)}
+            />
+          ))}
+        </div>
+      </div>
+      {usageTip.open && (
+        <div {...usageTip.tooltip} className="task-file-tooltip task-file-usage-card" aria-hidden="true">
+          <div className="task-file-usage-segment">
+            <segment.Icon size={14} aria-hidden="true" />
+            <span>{segment.label}</span>
+            <strong>{formatBytes(segment.bytes)}</strong>
+          </div>
+          <p>{segment.description}</p>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function PersonalMemo({ details, fileDetails, isFileMemo, noteId, actions, state, locked }: {
   details: string;
+  fileDetails: string | undefined;
+  isFileMemo: boolean;
   noteId: string;
   actions: EditActions | undefined;
   state: EditState | undefined;
@@ -310,10 +469,11 @@ function PersonalMemo({ details, noteId, actions, state, locked }: {
   const guard = useRef(false);
   const [pending, setPending] = useState<string>();
   const [error, setError] = useState(false);
-  const body = readPlannerMemo(details);
+  const body = isFileMemo ? details : readPlannerMemo(details);
   const save = actions?.saveMemoTask;
   const disabled = locked || pending !== undefined || state?.saving || state?.uncertain;
-  const message = pending !== undefined ? "체크리스트 저장 중" : state?.message ||
+  const message = pending !== undefined ? "체크리스트 저장 중" :
+    ((state?.uncertain || state?.source === "checklist") && state.message) ||
     (error ? "체크를 저장하지 못했습니다. 다시 시도해 주세요." : "");
   return <div className="task-detail-memo">
     {save && message && <p className="task-detail-memo-status" role="status">
@@ -329,7 +489,7 @@ function PersonalMemo({ details, noteId, actions, state, locked }: {
         guard.current = true;
         setPending(next);
         setError(false);
-        try { setError((await save(noteId, details, offset, checked)).status === "failed"); }
+        try { setError((await save(noteId, fileDetails ?? details, offset, checked, fileDetails ? body : undefined)).status === "failed"); }
         catch { setError(true); }
         finally { guard.current = false; setPending(undefined); }
       } : undefined} />
