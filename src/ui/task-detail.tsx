@@ -1,4 +1,5 @@
 import type { RestoreActions, RestoreState } from '../lms/planner-restore';
+import type { PurgeAction } from "../lms/trash";
 import type { DeleteActions } from "../lms/planner-delete";
 import { PlannerEditor, type EditDraft } from "./planner-editor";
 import type { EditActions, EditState } from "../lms/planner-edit";
@@ -42,6 +43,7 @@ export function TaskDetailPopover({
   updateEdit,
   deleteActions,
   restoreActions, restoreState,
+  purgeArchive,
   deleteState,
   mutationBusy = false,
   courses = [],
@@ -49,6 +51,7 @@ export function TaskDetailPopover({
   deleteActions?: DeleteActions;
   restoreActions?: RestoreActions | undefined;
   restoreState?: RestoreState | undefined;
+  purgeArchive?: PurgeAction | undefined;
   deleteState?: EditState | undefined;
   mutationBusy?: boolean;
   row: TaskRow;
@@ -70,6 +73,11 @@ export function TaskDetailPopover({
   const [fullscreen, setFullscreen] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deleteError, setDeleteError] = useState(false);
+  const [confirmPurge, setConfirmPurge] = useState(false);
+  const [purging, setPurging] = useState(false);
+  const purgeId = row.archiveVersion === 3 && purgeArchive ? row.archiveMutationId : undefined;
+  const hasFooterActions = !!restoreActions || !!purgeId;
+  const restoring = row.restoring || restoreState?.saving || restoreState?.uncertain;
   const [editing, setEditing] = useState(() => editCache !== undefined || recoveredMemo !== undefined);
   const [result, setResult] = useState<Result>({ status: "loading" });
   const [retry, setRetry] = useState(0);
@@ -122,7 +130,7 @@ export function TaskDetailPopover({
     ? detail.body.value
     : undefined;
   const memoFileUsage = detail?.memoFileUsage;
-  const showFileFooter = memoFileUsage && !confirmDelete;
+  const showFileFooter = memoFileUsage && !confirmDelete && !confirmPurge;
   const date = detail?.due ?? row.due;
   const dateText =
     date.kind === "known"
@@ -173,22 +181,92 @@ export function TaskDetailPopover({
         )
       }
       close={close}
-      footerAction={showFileFooter || restoreActions ? (
+      footerAction={confirmPurge && purgeArchive && purgeId ? (
+        <div className="task-detail-actions">
+          <button type="button" className="task-cancel" disabled={purging} onClick={() => setConfirmPurge(false)}>
+            취소
+          </button>
+          <button
+            type="button"
+            className="planner-submit planner-submit-danger"
+            disabled={purging || restoring}
+            onClick={async () => {
+              setDeleteError(false);
+              setPurging(true);
+              try {
+                const result = await purgeArchive(row.key.slice(8), purgeId);
+                if (result === "failed") setDeleteError(true);
+                else close();
+              } catch {
+                setDeleteError(true);
+              } finally {
+                setPurging(false);
+              }
+            }}
+          >
+            {purging ? "영구 삭제 중" : "영구 삭제"}
+          </button>
+        </div>
+      ) : confirmDelete && deleteActions ? (
+        <div className="task-detail-actions">
+          <button
+            type="button"
+            className="task-cancel"
+            disabled={deleteState?.saving}
+            onClick={() => setConfirmDelete(false)}
+          >
+            취소
+          </button>
+          <button
+            type="button"
+            className="planner-submit planner-submit-danger"
+            disabled={mutationBusy}
+            onClick={async () => {
+              setDeleteError(false);
+              try {
+                if (await deleteActions.remove(row.key.slice(8))) {
+                  updateEdit?.(undefined);
+                  close();
+                }
+              } catch {
+                setDeleteError(true);
+              }
+            }}
+          >
+            삭제
+          </button>
+        </div>
+      ) : showFileFooter || hasFooterActions ? (
         <>
           {showFileFooter && <MemoFileFooter usage={memoFileUsage} />}
-          {restoreActions && (
-            <button
-              className="planner-submit"
-              disabled={row.restoring || restoreState?.saving || restoreState?.uncertain || row.due.kind !== "known"}
-              onClick={() => void restoreActions.restore(row.key.slice(8))}
-            >
-              {restoreState?.saving ? "복원 중" : "복원"}
-            </button>
+          {hasFooterActions && (
+            <div className="task-detail-actions">
+              {restoreActions && (
+                <button
+                  type="button"
+                  className="planner-submit"
+                  disabled={restoring || row.due.kind !== "known"}
+                  onClick={() => void restoreActions.restore(row.key.slice(8))}
+                >
+                  {restoreState?.saving ? "복원 중" : "복원"}
+                </button>
+              )}
+              {purgeId && (
+                <button
+                  type="button"
+                  className="planner-submit planner-submit-danger-outline"
+                  disabled={restoring}
+                  onClick={() => { setDeleteError(false); setConfirmPurge(true); }}
+                >
+                  영구 삭제
+                </button>
+              )}
+            </div>
           )}
         </>
       ) : undefined}
       headerAction={
-        row.type === "개인" ? (
+        row.type === "개인" && (deleteActions || editActions) ? (
           <>
             {deleteActions && (
               <button
@@ -218,37 +296,14 @@ export function TaskDetailPopover({
         ) : undefined
       }
     >
-      {confirmDelete && deleteActions ? (
+      {confirmPurge && purgeArchive && purgeId ? (
         <div className="task-detail-content">
-          <p>정말로 삭제 하시겠습니까?</p>
-          <div className="task-detail-actions">
-            <button
-              type="button"
-              className="task-confirm-delete"
-              disabled={mutationBusy}
-              onClick={async () => {
-                setDeleteError(false);
-                try {
-                  if (await deleteActions.remove(row.key.slice(8))) {
-                    updateEdit?.(undefined);
-                    close();
-                  }
-                } catch {
-                  setDeleteError(true);
-                }
-              }}
-            >
-              삭제
-            </button>
-            <button
-              type="button"
-              className="task-cancel"
-              disabled={deleteState?.saving}
-              onClick={() => setConfirmDelete(false)}
-            >
-              취소
-            </button>
-          </div>
+          <p>이 할 일을 영구 삭제할까요? 할 일과 메모를 복원할 수 없게 됩니다.</p>
+          {deleteError && <p role="status">영구 삭제를 시작하지 못했습니다. 새로고침 후 다시 확인해 주세요.</p>}
+        </div>
+      ) : confirmDelete && deleteActions ? (
+        <div className="task-detail-content">
+          <p>이 할 일을 삭제함으로 옮길까요?</p>
           {(deleteError || deleteState?.message) && (
             <p role="status">
               {deleteState?.message ||

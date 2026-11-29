@@ -6,13 +6,13 @@ import { bindingSchema, plannerEntities, withPlannerLock } from './planner-bindi
 import { checkPlannerMemoFile, memoFileReference } from './planner-file';
 import {
     archiveSchema, finishArchiveCleanup, lifecycleSchema, readArchivedMemo,
-    readStoredArchive, summarizeArchive, trashExpiry,
+    readStoredArchive, summarizeArchive, trashExpiry, type ArchiveLifecycle,
 } from './trash';
 import { getCurrentUser, type CurrentUser } from './current-user';
 import { getPlannerNotes, readNoteBaseline, overrideSchema, noteSchema, setPlannerNoteCompletion, type PlannerNote } from './planner';
-import { getJson, LmsRequestError, requestPlannerArchive, requestPlannerNote, requestPlannerNoteOverride, requestTrashCollection } from './client';
+import { claimPlannerArchive, getJson, LmsRequestError, releasePlannerArchive, requestPlannerArchive, requestPlannerNote, requestPlannerNoteOverride, requestTrashCollection } from './client';
 const journalSchema = z.object({ account: z.string(), entityId: z.string(), requestId: z.uuid(), archive: archiveSchema,
-    archivedDetails: z.string().optional(), deletedAt: z.string(), expiresAt: z.string(), baseline: z.array(z.string()), sent: z.boolean(), noteId: z.string().optional(), common: z.boolean(), phase: z.enum(["created", "completed", "active"]).optional() })
+    archivedDetails: z.string().optional(), deletedAt: z.string(), expiresAt: z.string(), baseline: z.array(z.string()), sent: z.boolean(), claimed: z.literal(true).optional(), noteId: z.string().optional(), common: z.boolean(), phase: z.enum(["created", "completed", "active"]).optional() })
     .refine(r => r.archive.schemaVersion !== 2 || r.archivedDetails !== undefined);
 type Journal = z.infer<typeof journalSchema>;
 export type RestoreState = {
@@ -33,11 +33,6 @@ const envelope = z.object({ data: z.unknown() });
 export function startPlannerRestore(user: CurrentUser, signal: AbortSignal, publish: (states: Record<string, RestoreState>) => void, accept: (note: PlannerNote) => void, restored: (entity?: string) => void, fatal: () => void) {
     let account = '', ready = false;
     const pending = new Map<string, Journal>(), states: Record<string, RestoreState> = {};
-    const noticeTimers = new Set<ReturnType<typeof setTimeout>>();
-    signal.addEventListener('abort', () => {
-        noticeTimers.forEach(clearTimeout);
-        noticeTimers.clear();
-    }, { once: true });
     const key = (entity: string) => `plannerRestore:${account}:${sourceKey(entity)}`;
     const emit = () => { for (const [entity, r] of pending)
         if (r.noteId && states[entity])
@@ -110,34 +105,40 @@ export function startPlannerRestore(user: CurrentUser, signal: AbortSignal, publ
 
         if (!active.archiveCleaned)
             await finishArchiveCleanup(sourceKey(r.entityId), active, r.archive, user.id, signal, verify);
+        if (r.claimed)
+            await releasePlannerArchive(sourceKey(r.entityId), r.archive.mutationId, signal);
         await verify();
         accept(note);
         restored(r.entityId);
         await clear(r);
-        const notice = states[r.entityId] = { saving: false, uncertain: false, message: r.common ? '공통 개인 할 일로 복원했습니다.' : '복원했습니다.' };
-        if (!signal.aborted) {
-            const timer = setTimeout(() => {
-                noticeTimers.delete(timer);
-                if (states[r.entityId] === notice) {
-                    delete states[r.entityId];
-                    emit();
-                }
-            }, 3000);
-            noticeTimers.add(timer);
-        }
+        delete states[r.entityId];
     };
-    const send = async (r: Journal, prepared = false) => {
+    const send = async (r: Journal, preparedLifecycle?: ArchiveLifecycle) => {
         const v = r.archive.value;
         const details = r.archivedDetails ?? v.details;
         if (v.due.kind !== 'known' || details === null)
             throw new LmsRequestError('INVALID_RESPONSE');
         const file = memoFileReference(details);
         if (file) await checkPlannerMemoFile(user, file, signal);
-        if (!prepared) {
-        const existing = lifecycleSchema.parse(await read(r.entityId, 'lifecycle'));
-        if (!(existing.value === 'deleted' && existing.mutationId === r.archive.mutationId) && !(existing.value === 'restoring' && existing.mutationId === r.requestId))
-            throw new LmsRequestError('STORAGE_CONFLICT');
-        await verify();
+        if (r.archive.schemaVersion === 3 || !preparedLifecycle) {
+            const existing = preparedLifecycle ?? lifecycleSchema.parse(await read(r.entityId, 'lifecycle'));
+            if (existing.value === 'deleted' && existing.mutationId === r.archive.mutationId) {
+                if (r.archive.schemaVersion === 3 && !r.claimed) {
+                    const archiveKey = sourceKey(r.entityId);
+                    await verify();
+                    await claimPlannerArchive(archiveKey, r.archive.mutationId, signal);
+                    const latest = await read(r.entityId, 'lifecycle');
+                    if (!latest || JSON.stringify(lifecycleSchema.parse(latest)) !== JSON.stringify(existing)) {
+                        await releasePlannerArchive(archiveKey, r.archive.mutationId, signal);
+                        throw new LmsRequestError('STORAGE_CONFLICT');
+                    }
+                    r.claimed = true;
+                    await persist(r);
+                }
+            } else if (existing.value !== 'restoring' || existing.mutationId !== r.requestId) {
+                throw new LmsRequestError('STORAGE_CONFLICT');
+            }
+            await verify();
         }
         await write(r, 'binding', binding(r, 'restoring'));
         await write(r, 'lifecycle', life(r, 'restoring'));
@@ -250,9 +251,11 @@ export function startPlannerRestore(user: CurrentUser, signal: AbortSignal, publ
                 : undefined;
             const r: Journal = { account, entityId: entity, requestId: crypto.randomUUID(), archive, deletedAt, expiresAt, baseline: baseline.map(n => n.id), sent: false, common,
                 ...(archivedDetails === undefined ? {} : { archivedDetails }) };
-            await verify();
-            await persist(r);
-            await send(r, true);
+            if (archive.schemaVersion !== 3) {
+                await verify();
+                await persist(r);
+            }
+            await send(r, l);
         }),
         recheck: (entity: string) => run(entity, async () => {
             const r = pending.get(entity);

@@ -1,6 +1,6 @@
 import {preparePlannerJournal} from '../src/lms/planner-journal';
 import { startPlannerRestore, type RestoreActions } from '../src/lms/planner-restore';
-import { readArchivedMemo, readStoredArchive, startTrash, type LegacyArchiveCache } from "../src/lms/trash";
+import { readArchivedMemo, readStoredArchive, startTrash, type LegacyArchiveCache, type PurgeAction } from "../src/lms/trash";
 import {
   startPlannerDeletion,
   type DeleteActions,
@@ -75,6 +75,8 @@ export default defineContentScript({
     let restoring: ReturnType<typeof startPlannerRestore> | undefined;
     const restoreActions: RestoreActions = {restore: async e => {await restoring?.restore(e);}, recheck: async e => {await restoring?.recheck(e);}, connect: async (e,id) => {await restoring?.connect(e,id);}, retry: async e => {await restoring?.retry(e);}};
     let trash: ReturnType<typeof startTrash> | undefined;
+    const purgeArchive: PurgeAction = async (entity, mutationId) =>
+      (await trash?.permanent(entity, mutationId)) ?? "failed";
     const legacyArchives: LegacyArchiveCache = new Map();
     let legacyArchiveAccount: string | undefined;
     const deleteActions: DeleteActions = {
@@ -750,6 +752,7 @@ export default defineContentScript({
               editActions,
               deleteActions,
               restoreActions,
+              purgeArchive,
             ));
             if (
               generation !== mountGeneration ||

@@ -134,31 +134,38 @@ const trigger = (key: string) =>
   [...container.querySelectorAll<HTMLButtonElement>(".task-trigger")].find(
     (button) => button.textContent?.includes(key),
   )!;
-it("confirms deletion inside the detail, cancels without writing and closes after deletion", async () => {
+it.each([false, true])("confirms deletion in the footer of the personal detail (processed=%s)", async (processed) => {
   const remove = vi.fn(async () => true),
     recheck = vi.fn(async () => false);
   await act(async () =>
     root.render(
       <TodoPanel
-        state={state}
+        state={processed ? { ...state, planner: { status: "confirmed", rows: [{ ...note, markedComplete: true }] } } : state}
         refresh={() => {}}
         deleteActions={{ remove, recheck }}
       />,
     ),
   );
+  if (processed) await click(container.querySelectorAll('[role="tab"]')[1]!);
   await click(trigger(note.title));
-  await click(container.querySelector('[aria-label="개인 할 일 삭제"]')!);
+  if (processed) {
+    await click(container.querySelector('[aria-label="전체화면"]')!);
+    expect(container.querySelector('[role="dialog"]')?.hasAttribute("data-fullscreen")).toBe(true);
+  }
+  const footer = () => container.querySelector(".task-detail-footer")!;
+  const openDelete = () => container.querySelector('.task-detail-heading [aria-label="개인 할 일 삭제"]')!;
+  expect(footer()).toBeNull();
+  await click(openDelete());
+  expect(footer().closest(".task-detail-scroll")).toBeNull();
   expect(container.querySelector('[role="dialog"]')?.textContent).toContain(
-    "정말로 삭제 하시겠습니까?",
+    "이 할 일을 삭제함으로 옮길까요?",
   );
-  const button = (text: string) =>
-    [...container.querySelectorAll("button")].find(
-      (b) => b.textContent === text,
-    )!;
-  await click(button("취소"));
+  expect([...footer().querySelectorAll("button")].map(button => button.textContent)).toEqual(["취소", "삭제"]);
+  await click(footer().querySelector(".task-cancel")!);
   expect(remove).not.toHaveBeenCalled();
-  await click(container.querySelector('[aria-label="개인 할 일 삭제"]')!);
-  await click(button("삭제"));
+  expect(footer()).toBeNull();
+  await click(openDelete());
+  await click(footer().querySelector(".planner-submit-danger")!);
   expect(remove).toHaveBeenCalledExactlyOnceWith("1");
   expect(container.querySelector('[role="dialog"]')).toBeNull();
 });
@@ -819,9 +826,23 @@ it("restores a dated archived note from its footer without enabling check/edit/d
   expect(button.textContent).toBe("복원");expect(button.disabled).toBe(false);
   await click(button);expect(restore).toHaveBeenCalledWith("planner:9");
   expect(container.querySelector('[role="tabpanel"] input')).toBeNull();
+
+  const waiting: PanelState = {
+    ...latest,
+    restorations: {
+      "planner:9": { saving: false, uncertain: true, message: "복원 결과 확인 필요 · 다시 확인해 주세요." },
+    },
+  };
+  await act(async () => root.render(<TodoPanel state={waiting} refresh={() => {}} restoreActions={actions} />));
+  const notice = container.querySelector('.notice[role="status"]')!;
+  expect(notice.textContent).toContain("복원 결과 확인 필요");
+  const recheck = notice.querySelector("button")!;
+  expect(recheck.textContent).toBe("복원 결과 다시 확인");
+  await click(recheck);
+  expect(actions.recheck).toHaveBeenCalledExactlyOnceWith("planner:9");
 });
 
-it("reads a scoped archive body only when opening its detail", async () => {
+it("reads a scoped archive on demand and requires explicit confirmation for permanent deletion", async () => {
   const archiveMutationId = "00000000-0000-4000-8000-000000000001";
   const item = {
     id: "9", entityId: "planner:9", userId: "42", title: "Scoped archive", details: null,
@@ -830,7 +851,8 @@ it("reads a scoped archive body only when opening its detail", async () => {
   };
   const latest: PanelState = { ...state, trash: { status: "confirmed", pending: 0, items: [item] } };
   const loadDetail = vi.fn(async () => ({ title: item.title, due: item.due, body: { kind: "text" as const, value: "**Archived body**" } }));
-  await act(async () => root.render(<TodoPanel state={latest} refresh={() => {}} loadDetail={loadDetail} />));
+  const purgeArchive = vi.fn(async () => "done" as const);
+  await act(async () => root.render(<TodoPanel state={latest} refresh={() => {}} loadDetail={loadDetail} purgeArchive={purgeArchive} />));
   await click(container.querySelectorAll('[role="tab"]')[2]!);
   expect(loadDetail).not.toHaveBeenCalled();
   await click(trigger(item.title));
@@ -839,6 +861,18 @@ it("reads a scoped archive body only when opening its detail", async () => {
     expect.any(AbortSignal),
   );
   expect(container.querySelector('[role="dialog"] strong')?.textContent).toBe("Archived body");
+  const purgeButton = () => [...container.querySelectorAll("button")].find(button => button.textContent === "영구 삭제")!;
+  expect(purgeButton().matches(".task-detail-footer .planner-submit-danger-outline")).toBe(true);
+  await click(purgeButton());
+  expect(container.querySelector('[role="dialog"]')?.textContent).toContain("복원할 수 없게 됩니다");
+  expect(purgeButton().matches(".task-detail-footer .planner-submit-danger")).toBe(true);
+  expect(purgeArchive).not.toHaveBeenCalled();
+  await click(container.querySelector(".task-cancel")!);
+  expect(purgeArchive).not.toHaveBeenCalled();
+  await click(purgeButton());
+  await click(purgeButton());
+  expect(purgeArchive).toHaveBeenCalledExactlyOnceWith("planner:9", archiveMutationId);
+  expect(container.querySelector('[role="dialog"]')).toBeNull();
 });
 
 it.each([
@@ -870,9 +904,10 @@ it.each([
   });
   const restore = vi.fn();
   const restoreActions = { restore, recheck: vi.fn(), connect: vi.fn(), retry: vi.fn() };
+  const deleteActions = { remove: vi.fn(), recheck: vi.fn() };
   await act(async () => root.render(
     <TodoPanel state={latest} refresh={() => {}} loadDetail={loadDetail}
-      {...(archived ? { restoreActions } : {})} />,
+      {...(archived ? { restoreActions } : { deleteActions })} />,
   ));
   if (archived) await click(container.querySelectorAll('[role="tab"]')[2]!);
   await click(trigger(note.title));
@@ -970,9 +1005,12 @@ it.each([
     expect(segment?.querySelector("strong")?.textContent).toBe("11.8 KB");
   }
   if (archived) {
-    const button = footer.lastElementChild as HTMLButtonElement;
+    const button = footer.querySelector<HTMLButtonElement>(".task-detail-actions .planner-submit")!;
     expect(button.textContent).toBe("복원");
     await click(button);
     expect(restore).toHaveBeenCalledExactlyOnceWith("planner:1");
+  } else {
+    expect(footer.querySelector(".task-detail-actions")).toBeNull();
+    expect(container.querySelector('.task-detail-heading [aria-label="개인 할 일 삭제"]')).not.toBeNull();
   }
 });

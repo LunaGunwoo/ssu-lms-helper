@@ -6,9 +6,13 @@ vi.mock("../src/lms/client", async (original) => ({
   requestPersonalFileJson: vi.fn(),
   requestPlannerArchive: vi.fn(),
   requestPlannerArchiveBody: vi.fn(),
+  requestPlannerArchiveBucket: vi.fn(),
   requestPlannerArchiveRecord: vi.fn(),
+  claimPlannerArchive: vi.fn(),
+  releasePlannerArchive: vi.fn(),
   deleteExpiredArchive: vi.fn(),
   getJsonPage: vi.fn(),
+  patchPlannerNote: vi.fn(),
 }));
 vi.mock("../src/lms/current-user", () => ({ getCurrentUser: vi.fn() }));
 import {
@@ -25,10 +29,15 @@ import {
   requestTrashCollection,
   requestPlannerArchive,
   requestPlannerArchiveBody,
+  requestPlannerArchiveBucket,
   requestPlannerArchiveRecord,
+  claimPlannerArchive,
+  releasePlannerArchive,
   requestPersonalFileJson,
   deleteExpiredArchive,
   getJsonPage,
+  patchPlannerNote,
+  LmsRequestError,
 } from "../src/lms/client";
 import { sourceKey } from "../src/personal/model";
 const user = { id: "42", loginId: "fixture" },
@@ -36,6 +45,8 @@ const user = { id: "42", loginId: "fixture" },
   key = sourceKey("planner:1");
 let lifecycle: Record<string, unknown>,
   binding: unknown,
+  claimed: boolean,
+  manualRemoved: boolean,
   otherArchives: Record<string, unknown>,
   archive: unknown,
   controller: AbortController,
@@ -63,6 +74,8 @@ beforeEach(() => {
   latest = { status: "loading", items: [], pending: 0 };
   archive = snapshot;
   binding = undefined;
+  claimed = false;
+  manualRemoved = false;
   otherArchives = {};
   lifecycle = {
     schemaVersion: 1,
@@ -71,16 +84,27 @@ beforeEach(() => {
     updatedAt: "2026-10-15T10:00:00Z",
   };
   vi.mocked(getCurrentUser).mockResolvedValue(user);
+  vi.mocked(requestPlannerArchiveBucket).mockResolvedValue(null);
   vi.mocked(requestTrashCollection).mockImplementation(async () => ({
-    data: { [key]: { lifecycle, binding } },
+    data: manualRemoved ? {} : { [key]: { lifecycle, binding } },
   }));
+  vi.mocked(claimPlannerArchive).mockImplementation(async () => {
+    if (claimed) throw new LmsRequestError("STORAGE_CONFLICT");
+    claimed = true;
+  });
+  vi.mocked(releasePlannerArchive).mockImplementation(async () => { claimed = false; });
   vi.mocked(requestPlannerArchive).mockImplementation(
     async (requestedKey, area, method, _signal, data) => {
       if (method === "PUT") {
         lifecycle = data as Record<string, unknown>;
         return { data };
       }
-      if (area === "manual") return { data: { lifecycle, binding } };
+      if (area === "manual") {
+        if (manualRemoved) return null;
+        const snapshot = { lifecycle, binding, ...(claimed ? { claims: { [mutationId]: { claimed: true } } } : {}) };
+        if (method === "DELETE") manualRemoved = true;
+        return { data: snapshot };
+      }
       if (area === "archives") {
         const stored = requestedKey === key ? archive : otherArchives[requestedKey];
         return stored ? { data: stored } : null;
@@ -109,6 +133,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   controller.abort();
+  vi.unstubAllGlobals();
   vi.useRealTimers();
 });
 async function run(legacyRecords?: LegacyArchiveCache) {
@@ -195,7 +220,7 @@ it("confirms a lost DELETE response by GET and does not delete twice", async () 
   expect(latest.pending).toBe(0);
   expect(deleteExpiredArchive).toHaveBeenCalledOnce();
 });
-it.each(["deleted", "active"] as const)("retries scoped cleanup from %s without touching other records", async (value) => {
+it.each(["expired", "active"] as const)("retries an existing scoped cleanup from %s", async (value) => {
   const record = archiveSchema.parse({ ...snapshot, schemaVersion: 3 });
   lifecycle = { ...lifecycle, value, archive: summarizeArchive(record) };
   const request = vi.mocked(requestPlannerArchiveRecord);
@@ -210,7 +235,7 @@ it.each(["deleted", "active"] as const)("retries scoped cleanup from %s without 
   // Canvas applied this DELETE but the response was lost.
   request.mockRejectedValueOnce(new Error("lost")).mockResolvedValueOnce(null);
   await api.refresh();
-  expect(lifecycle).toMatchObject({ value: value === "deleted" ? "expired" : "active", archiveCleaned: true });
+  expect(lifecycle).toMatchObject({ value, archiveCleaned: true });
   expect(lifecycle).not.toHaveProperty("archive");
   expect(latest.pending).toBe(0);
   await api.refresh();
@@ -234,11 +259,189 @@ it("does not purge when the original note is active or a lifecycle changed", asy
   expect(deleteExpiredArchive).not.toHaveBeenCalled();
 });
 
-it("keeps file memos during the restore window and purges only unreferenced managed files at expiry", async () => {
+function stagePermanentDeletion(details = "Memo") {
+  const record = archiveSchema.parse({
+    ...snapshot, schemaVersion: 3, value: { ...snapshot.value, details },
+  });
+  lifecycle = { ...lifecycle, updatedAt: "2026-11-12T00:00:00Z", archive: summarizeArchive(record) };
+  archive = record;
+  vi.mocked(requestPlannerArchiveBucket).mockImplementation(async () =>
+    archive ? { data: { [mutationId]: archive } } : null);
+  let original = {
+    id: 1, user_id: 42, title: "Fixture", details, course_id: 7 as number | null,
+    todo_date: "2026-12-01T00:00:00Z", workflow_state: "deleted",
+  };
+  vi.mocked(getJsonPage).mockImplementation(async path => {
+    const url = new URL(path, "https://canvas.ssu.ac.kr");
+    return { url: url.href, link: null, data: url.pathname === "/api/v1/planner_notes/1" ? original : [] };
+  });
+  vi.mocked(patchPlannerNote).mockImplementation(async (_id, input) => {
+    original = { ...original, title: input.title!, details: input.details!, todo_date: input.todoDate!, course_id: null };
+    return original;
+  });
+  vi.mocked(requestPlannerArchiveRecord).mockImplementation(async (_area, _key, _mutation, method) => {
+    const data = archive;
+    if (method === "DELETE") {
+      expect(original).toMatchObject({ title: "삭제된 개인 할 일", details: "", course_id: null });
+      archive = null;
+    }
+    return data ? { data } : null;
+  });
+}
+
+it.each(["manual", "expiry"] as const)("%s erases the current archive, Planner contents and manual metadata", async trigger => {
+  stagePermanentDeletion();
+  const { api } = await run();
+  expect(latest.items).toHaveLength(1);
+  if (trigger === "manual") {
+    expect(await api.permanent("planner:1", mutationId)).toBe("done");
+  } else {
+    const deadline = Date.parse(latest.items[0]!.expiresAt);
+    vi.setSystemTime(deadline - 1);
+    await api.refresh();
+    expect(latest.items).toHaveLength(1);
+    expect(claimPlannerArchive).not.toHaveBeenCalled();
+    expect(patchPlannerNote).not.toHaveBeenCalled();
+    vi.setSystemTime(deadline);
+    await api.refresh();
+  }
+  expect(latest.items).toEqual([]);
+  expect(patchPlannerNote).toHaveBeenCalledOnce();
+  expect(archive).toBeNull();
+  expect(manualRemoved).toBe(true);
+  expect(requestPlannerArchive).toHaveBeenCalledWith(key, "manual", "DELETE", controller.signal);
+  expect(lifecycle).not.toHaveProperty("archiveCleaned");
+  expect(vi.mocked(requestPlannerArchiveRecord).mock.calls.every(([, requestedKey, requestedMutation]) =>
+    requestedKey === key && requestedMutation === mutationId)).toBe(true);
+});
+
+it.each(["manual", "expiry"] as const)("%s retains the archive until erasure is verified, then resumes", async trigger => {
+  stagePermanentDeletion();
+  const write = vi.mocked(patchPlannerNote).getMockImplementation()!;
+  vi.mocked(patchPlannerNote).mockResolvedValue({ result: "silently ignored" });
+  const { api } = await run();
+  if (trigger === "manual") {
+    expect(await api.permanent("planner:1", mutationId)).toBe("pending");
+  } else {
+    vi.setSystemTime(Date.parse(latest.items[0]!.expiresAt));
+    await api.refresh();
+  }
+  await vi.waitFor(() => expect(latest.purgePending).toBe(1));
+  expect(latest.items).toEqual([]);
+  expect(lifecycle).toMatchObject({ value: "purging", purge: { noteId: "1" } });
+  expect(lifecycle).not.toHaveProperty("archive");
+  expect(archive).not.toBeNull();
+  expect(manualRemoved).toBe(false);
+  vi.mocked(patchPlannerNote).mockImplementation(write);
+  await vi.waitFor(async () => {
+    await api.refresh();
+    expect(manualRemoved).toBe(true);
+  });
+  expect(archive).toBeNull();
+  expect(latest.purgePending).toBeUndefined();
+  expect(claimPlannerArchive).toHaveBeenCalledOnce();
+});
+
+it("confirms a lost purging-state response before erasing the original", async () => {
+  stagePermanentDeletion();
+  const request = vi.mocked(requestPlannerArchive);
+  const handle = request.getMockImplementation()!;
+  request.mockImplementation(async (...args) => {
+    const result = await handle(...args);
+    if (args[1] === "lifecycle" && args[2] === "PUT") throw new Error("lost response");
+    return result;
+  });
+  const { api } = await run();
+  expect(await api.permanent("planner:1", mutationId)).toBe("done");
+  expect(request.mock.calls.filter(([, area, method]) => area === "lifecycle" && method === "PUT")).toHaveLength(1);
+  expect(manualRemoved).toBe(true);
+});
+
+it("rejects stale confirmations and leaves an archive held by a restore untouched on expiry", async () => {
+  stagePermanentDeletion();
+  claimed = true;
+  const { api } = await run();
+  expect(await api.permanent("planner:1", "00000000-0000-4000-8000-000000000002")).toBe("failed");
+  expect(claimPlannerArchive).not.toHaveBeenCalled();
+  expect(await api.permanent("planner:1", mutationId)).toBe("failed");
+  expect(claimPlannerArchive).toHaveBeenCalledOnce();
+  vi.setSystemTime(Date.parse(latest.items[0]!.expiresAt));
+  await vi.waitFor(async () => {
+    if (latest.purgePending !== 1) await api.refresh();
+    expect(latest.purgePending).toBe(1);
+  });
+  expect(claimPlannerArchive).toHaveBeenCalledTimes(2);
+  expect(releasePlannerArchive).not.toHaveBeenCalled();
+  expect(patchPlannerNote).not.toHaveBeenCalled();
+  expect(lifecycle.value).toBe("deleted");
+  expect(archive).not.toBeNull();
+  expect(manualRemoved).toBe(false);
+});
+
+it("does not report erasure when the same archived entity has another stored generation", async () => {
+  stagePermanentDeletion();
+  const other = "00000000-0000-4000-8000-000000000002";
+  vi.mocked(requestPlannerArchiveBucket).mockResolvedValue({ data: { [other]: snapshot } });
+  const { api } = await run();
+  expect(await api.permanent("planner:1", mutationId)).toBe("pending");
+  expect(manualRemoved).toBe(false);
+  expect(vi.mocked(requestPlannerArchiveRecord).mock.calls.some(([, , id]) => id === other)).toBe(false);
+  expect(patchPlannerNote).not.toHaveBeenCalled();
+  expect(archive).not.toBeNull();
+});
+
+it.each([["manual", false], ["manual", true], ["expiry", false], ["expiry", true]] as const)(
+  "%s only erases its own unreferenced memo file (shared=%s)", async (trigger, shared) => {
+  const folder = "5543deab-b940-4208-82b5-428bf33c1000";
+  const download = "https://canvas.ssu.ac.kr/files/21/download";
+  const details = `메모 파일: ${download}#ssu-lms-helper-memo=${folder}`;
+  stagePermanentDeletion(details);
+  const fallback = vi.mocked(getJsonPage).getMockImplementation()!;
+  let files = [
+    { id: 21, folder_id: 10, display_name: "memo-00000000-0000-4000-8000-000000000001.md", size: 15 },
+    { id: 22, folder_id: 10, display_name: "memo-00000000-0000-4000-8000-000000000002.md", size: 20 },
+  ];
+  vi.mocked(getJsonPage).mockImplementation(async (path, ...args) => {
+    const url = new URL(path, "https://canvas.ssu.ac.kr");
+    if (url.pathname.endsWith(folder)) return { url: url.href, link: null, data: [
+      { id: 10, context_id: "42", context_type: "User", full_name: `my files/ssu-lms-helper/todos/${folder}` },
+    ] };
+    if (url.pathname === "/api/v1/folders/10/files") return { url: url.href, link: null, data: files };
+    if (url.pathname === "/api/v1/planner_notes" && shared) return { url: url.href, link: null, data: [
+      { id: 2, user_id: 42, title: "Other note", details, todo_date: null, workflow_state: "active" },
+    ] };
+    return fallback(path, ...args);
+  });
+  vi.mocked(requestPersonalFileJson).mockImplementation(async request => {
+    expect(request).toEqual({ deleteId: "21" });
+    files = files.filter(file => file.id !== 21);
+    return { id: 21 };
+  });
+  const fetchDownload = vi.fn(async () => {
+    const response = new Response(null, { status: 404 });
+    Object.defineProperty(response, "url", { value: download });
+    return response;
+  });
+  vi.stubGlobal("fetch", fetchDownload);
+  const { api } = await run();
+  if (trigger === "manual") {
+    expect(await api.permanent("planner:1", mutationId)).toBe(shared ? "pending" : "done");
+  } else {
+    vi.setSystemTime(Date.parse(latest.items[0]!.expiresAt));
+    await api.refresh();
+    expect(latest.purgePending).toBe(shared ? 1 : undefined);
+  }
+  expect(files.map(file => file.id)).toEqual(shared ? [21, 22] : [22]);
+  expect(fetchDownload).toHaveBeenCalledTimes(shared ? 0 : 1);
+  expect(manualRemoved).toBe(!shared);
+  expect(archive === null).toBe(!shared);
+});
+
+it("finishes previously expired file cleanup without removing referenced siblings", async () => {
   const folder = "5543deab-b940-4208-82b5-428bf33c1000";
   const details = (id: number) => `메모 파일: https://canvas.ssu.ac.kr/files/${id}/download#ssu-lms-helper-memo=${folder}`;
   const record = archiveSchema.parse({ ...snapshot, schemaVersion: 3, value: { ...snapshot.value, details: details(21) } });
-  lifecycle = { ...lifecycle, archive: summarizeArchive(record) };
+  lifecycle = { ...lifecycle, value: "expired", archive: summarizeArchive(record) };
   const note = { user_id: "42", title: "Fixture", todo_date: null };
   const files = [
     { id: 21, folder_id: 10, display_name: "memo-00000000-0000-4000-8000-000000000001.md", size: 15 },

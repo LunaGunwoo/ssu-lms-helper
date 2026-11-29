@@ -4,17 +4,21 @@ import { z } from "zod";
 import { sourceKey } from "../personal/model";
 import {
   canvasPageUrl,
+  claimPlannerArchive,
   deleteExpiredArchive,
   getJsonPage,
   LmsRequestError,
+  releasePlannerArchive,
   requestPlannerArchive,
   requestPlannerArchiveBody,
+  requestPlannerArchiveBucket,
   requestPlannerArchiveRecord,
   requestTrashCollection,
 } from "./client";
 import { getCurrentUser, type CurrentUser } from "./current-user";
 import { noteSchema } from "./planner";
-import { memoFileReference, removePlannerMemoFile } from "./planner-file";
+import { memoFileReference, removePlannerMemoFile, verifyPlannerMemoAbsent } from "./planner-file";
+import { clearDeletedPlannerOriginal, readDeletedPlannerOriginal } from "./planner-erasure";
 
 const iso = z.iso.datetime({ offset: true });
 export function trashExpiry(deletedAt: string): string {
@@ -151,11 +155,15 @@ export const lifecycleSchema = z.object({
   schemaVersion: z.literal(1),
   mutationId: z.uuid(),
   updatedAt: iso,
-  value: z.enum(["active", "deleting", "deleted", "restoring", "expired"]),
+  value: z.enum(["active", "deleting", "deleted", "restoring", "expired", "purging"]),
   deletedAt: iso.optional(),
   expiresAt: iso.optional(),
   archive: archiveReference.optional(),
   archiveCleaned: z.literal(true).optional(),
+  purge: z.object({
+    noteId: z.string().regex(/^[1-9]\d*$/),
+    memoFileDetails: z.string().refine(details => !!memoFileReference(details)).optional(),
+  }).optional(),
 });
 export type ArchiveLifecycle = z.infer<typeof lifecycleSchema>;
 export const archiveMetadata = z.object({
@@ -204,7 +212,9 @@ export type TrashReport = {
   status: "loading" | "confirmed" | "partial" | "failed";
   items: TrashItem[];
   pending: number;
+  purgePending?: number;
 };
+export type PurgeAction = (entity: string, mutationId: string) => Promise<"done" | "pending" | "failed">;
 export type LegacyArchiveCache = Map<string, { mutationId: string; archive: Archive | null }>;
 function decode(
   key: string,
@@ -251,6 +261,7 @@ export function startTrash(
 ) {
   let report: TrashReport = { status: "loading", items: [], pending: 0 },
     running = false,
+    refreshRequested = false,
     expiryTimer: ReturnType<typeof setTimeout> | undefined,
     lastRead = 0, revision = 0;
   let restoring = new Set<string>();
@@ -277,6 +288,147 @@ export function startTrash(
       throw new LmsRequestError("INVALID_RESPONSE");
     return z.record(z.string(), z.unknown()).parse(envelope.parse(result).data);
   };
+  const readMetadata = async (key: string) => {
+    const remote = await requestPlannerArchive(key, "manual", "GET", signal);
+    if (remote === null) return null;
+    return archiveMetadata.extend({
+      claims: z.record(z.uuid(), z.object({ claimed: z.literal(true) })).optional(),
+    }).strict().parse(envelope.parse(remote).data);
+  };
+  const readArchiveBucket = async (key: string) => {
+    const remote = await requestPlannerArchiveBucket(key, signal);
+    return remote === null ? {} : z.record(z.uuid(), z.unknown()).parse(envelope.parse(remote).data);
+  };
+  const erase = async (
+    key: string,
+    entity: string,
+    mutationId: string,
+    trigger: "confirmed" | "expiry" | "resume",
+    started?: () => void,
+  ) =>
+    withPlannerLock(user.id + ":" + key, async () => {
+      await verify();
+      let metadata = await readMetadata(key);
+      let lifecycle = metadata?.lifecycle;
+      if (!lifecycle || lifecycle.mutationId !== mutationId || lifecycle.archiveCleaned ||
+          (lifecycle.value !== "purging" && (lifecycle.value !== "deleted" || trigger === "resume"))) {
+        if (trigger !== "confirmed") return;
+        throw new LmsRequestError("STORAGE_CONFLICT");
+      }
+      const location = { schemaVersion: 3 as const, mutationId };
+      if (lifecycle.value === "deleted") {
+        if (!lifecycle.archive || lifecycle.archive.mutationId !== mutationId)
+          throw new LmsRequestError("STORAGE_CONFLICT");
+        const item = decode(key, lifecycle.archive, lifecycle, user, metadata?.binding, 3, null);
+        if (!item || item.entityId !== entity) throw new LmsRequestError("INVALID_RESPONSE");
+        if (trigger === "expiry" && Date.parse(item.expiresAt) > Date.now()) return;
+        const archive = await readStoredArchive(key, user.id, signal, location);
+        if (!archive || archive.schemaVersion !== 3 ||
+            archive.value.entityId !== entity || item.id !== archive.value.id ||
+            JSON.stringify(lifecycle.archive) !== JSON.stringify(summarizeArchive(archive)))
+          throw new LmsRequestError("INVALID_RESPONSE");
+        await readDeletedPlannerOriginal(user, item.id, signal);
+        await verify();
+        await claimPlannerArchive(key, mutationId, signal);
+        metadata = await readMetadata(key);
+        if (JSON.stringify(metadata?.lifecycle) !== JSON.stringify(lifecycle)) {
+          await releasePlannerArchive(key, mutationId, signal);
+          if (trigger === "expiry") return;
+          throw new LmsRequestError("STORAGE_CONFLICT");
+        }
+        const clearing: ArchiveLifecycle = {
+          schemaVersion: 1,
+          mutationId,
+          updatedAt: new Date().toISOString(),
+          value: "purging",
+          purge: {
+            noteId: item.id,
+            ...(item.memoFileDetails ? { memoFileDetails: item.memoFileDetails } : {}),
+          },
+        };
+        try {
+          lifecycle = await writeArchiveLifecycle(key, clearing, signal);
+        } catch (error) {
+          if (error instanceof LmsRequestError && ["ACCOUNT_CHANGED", "AUTH_REQUIRED"].includes(error.code)) throw error;
+          const latest = await readMetadata(key);
+          if (JSON.stringify(latest?.lifecycle) !== JSON.stringify(clearing)) throw error;
+          lifecycle = clearing;
+          metadata = latest;
+        }
+      }
+      const task = lifecycle.purge;
+      const binding = metadata?.binding;
+      if (!task || !metadata?.claims?.[mutationId] ||
+          (binding ? binding.value.entityId !== entity || binding.value.stage !== "active" ||
+            binding.value.plannerNoteId !== task.noteId : entity !== `planner:${task.noteId}`))
+        throw new LmsRequestError("STORAGE_CONFLICT");
+      started?.();
+      const records = await readArchiveBucket(key);
+      if (Object.keys(records).some(id => id !== mutationId)) throw new LmsRequestError("STORAGE_CONFLICT");
+      const archive = Object.hasOwn(records, mutationId) ? archiveSchema.parse(records[mutationId]) : null;
+      if (archive) {
+        if (archive.value.userId !== user.id) throw new LmsRequestError("ACCOUNT_CHANGED");
+        if (archive.schemaVersion !== 3 || archive.mutationId !== mutationId || archive.value.id !== task.noteId ||
+            archive.value.entityId !== entity || summarizeArchive(archive).summary.memoFileDetails !== task.memoFileDetails)
+          throw new LmsRequestError("STORAGE_CONFLICT");
+      }
+      const originals = new Set([task.noteId]);
+      if (binding) {
+        originals.add(entity.slice("planner:".length));
+        originals.add(binding.value.previousPlannerNoteId);
+      }
+      for (const id of originals) await clearDeletedPlannerOriginal(user, id, signal, verify);
+      if (task.memoFileDetails) {
+        await removePlannerMemoFile(user, task.memoFileDetails, signal);
+        await verifyPlannerMemoAbsent(user, task.memoFileDetails, signal);
+      }
+      await verify();
+      if (archive) await removeStoredArchive(key, location, user.id, signal);
+      if (Object.keys(await readArchiveBucket(key)).length) throw new LmsRequestError("STORAGE_CONFLICT");
+      const current = await readMetadata(key);
+      if (!current) {
+        await verify();
+        return;
+      }
+      if (JSON.stringify(current.lifecycle) !== JSON.stringify(lifecycle) ||
+          JSON.stringify(current.binding) !== JSON.stringify(binding))
+        throw new LmsRequestError("STORAGE_CONFLICT");
+      await verify();
+      await removeConfirmed(
+        () => requestPlannerArchive(key, "manual", "DELETE", signal),
+        data => {
+          if (JSON.stringify(archiveMetadata.parse(data).lifecycle) !== JSON.stringify(lifecycle))
+            throw new LmsRequestError("STORAGE_CONFLICT");
+        },
+        () => readMetadata(key),
+      );
+      if (await readMetadata(key) !== null) throw new LmsRequestError("STORAGE_CONFLICT");
+      await verify();
+    });
+  const permanent: PurgeAction = async (entity, mutationId) => {
+    if (signal.aborted || restoring.has(entity) || !/^planner:[1-9]\d*$/.test(entity) || !z.uuid().safeParse(mutationId).success)
+      return "failed";
+    let started = false;
+    try {
+      await erase(sourceKey(entity), entity, mutationId, "confirmed", () => {
+        started = true;
+        revision++;
+        report = { ...report, items: report.items.filter(item => item.entityId !== entity) };
+        emit();
+      });
+      return "done";
+    } catch (error) {
+      if (error instanceof LmsRequestError && ["ACCOUNT_CHANGED", "AUTH_REQUIRED"].includes(error.code)) fatal();
+      if (started) {
+        report = { ...report, purgePending: (report.purgePending ?? 0) + 1 };
+        emit();
+      }
+      return started ? "pending" : "failed";
+    } finally {
+      if (running) refreshRequested = true;
+      else void refresh();
+    }
+  };
   const purge = async (key: string, expected: ArchiveLifecycle) => withPlannerLock(user.id + ":" + key, async () => {
     await verify();
     const remote = await requestPlannerArchive(key, "manual", "GET", signal);
@@ -284,8 +436,9 @@ export function startTrash(
     const { lifecycle, binding } = archiveMetadata.parse(envelope.parse(remote).data);
     if (!lifecycle || lifecycle.mutationId !== expected.mutationId ||
         lifecycle.archive?.mutationId !== expected.archive?.mutationId ||
-        lifecycle.archiveCleaned || lifecycle.value === "restoring" || lifecycle.value === "deleting") return;
+        lifecycle.archiveCleaned || !["active", "deleted", "expired"].includes(lifecycle.value)) return;
     const reference = lifecycle.archive;
+    if (reference && lifecycle.value === "deleted") return;
     if (reference && reference.summary.userId !== user.id)
       throw new LmsRequestError("ACCOUNT_CHANGED");
     if (reference && sourceKey(reference.summary.entityId) !== key)
@@ -322,9 +475,12 @@ export function startTrash(
       deletedAt: item.deletedAt,
       expiresAt: item.expiresAt,
     };
-    if (lifecycle.value !== "expired") await writeArchiveLifecycle(key, expired, signal);
+    if (lifecycle.value !== "expired") {
+      await writeArchiveLifecycle(key, expired, signal);
+    }
     if (item.memoFileDetails) await removePlannerMemoFile(user, item.memoFileDetails, signal, true);
     const location = reference ? { schemaVersion: 3 as const, mutationId: reference.mutationId } : archive!;
+    if (reference) await releasePlannerArchive(key, reference.mutationId, signal);
     await finishArchiveCleanup(key, expired, location, user.id, signal, verify);
   });
   const refresh = async () => {
@@ -339,11 +495,20 @@ export function startTrash(
       const items: TrashItem[] = [];
       const confirmedLegacy: LegacyArchiveCache = new Map();
       let invalid = 0,
-        pending = 0;
+        pending = 0,
+        purgePending = 0;
       for (const [key, value] of Object.entries(manual)) {
+        let erasing = false;
         try {
           const { lifecycle, binding } = archiveMetadata.parse(value);
           if (!lifecycle || lifecycle.archiveCleaned || lifecycle.value === "deleting") continue;
+          if (lifecycle.value === "purging") {
+            erasing = true;
+            const entity = binding?.value.entityId ?? `planner:${lifecycle.purge?.noteId}`;
+            if (!lifecycle.purge || sourceKey(entity) !== key) throw new LmsRequestError("INVALID_RESPONSE");
+            await erase(key, entity, lifecycle.mutationId, "resume");
+            continue;
+          }
           const reference = lifecycle.archive;
           if (lifecycle.value === "active" && !reference) continue;
           let item: TrashItem | null = null;
@@ -366,7 +531,11 @@ export function startTrash(
             if (item && (item.restoring || Date.parse(item.expiresAt) > Date.now()))
               confirmedLegacy.set(key, { mutationId, archive });
           }
-          if (lifecycle.value === "active" || (item && !item.restoring && Date.parse(item.expiresAt) <= Date.now())) {
+          const due = item && !item.restoring && Date.parse(item.expiresAt) <= Date.now();
+          if (item && due && reference && lifecycle.value === "deleted") {
+            erasing = true;
+            await erase(key, item.entityId, lifecycle.mutationId, "expiry");
+          } else if (lifecycle.value === "active" || due) {
             try {
               await purge(key, lifecycle);
             } catch (error) {
@@ -384,7 +553,8 @@ export function startTrash(
             ["ACCOUNT_CHANGED", "AUTH_REQUIRED"].includes(error.code)
           )
             throw error;
-          invalid++;
+          if (erasing) purgePending++;
+          else invalid++;
         }
       }
       items.sort(
@@ -397,7 +567,7 @@ export function startTrash(
       if (version !== revision) return;
       legacyRecords.clear();
       for (const [key, record] of confirmedLegacy) legacyRecords.set(key, record);
-      report = { status: invalid ? "partial" : "confirmed", items, pending };
+      report = { status: invalid ? "partial" : "confirmed", items, pending, ...(purgePending ? { purgePending } : {}) };
       emit();
     } catch (error) {
       if (!signal.aborted) {try {await verify();} catch (accountError) {error=accountError;}}
@@ -429,6 +599,10 @@ export function startTrash(
             Math.min(2147483647, Math.max(16, next - Date.now())),
           );
       }
+      if (refreshRequested) {
+        refreshRequested = false;
+        void refresh();
+      }
     }
   };
   const poll = visiblePoll(refresh, signal);
@@ -437,6 +611,7 @@ export function startTrash(
   void refresh();
   return {
     refresh,
+    permanent,
     setRestoring(entities: string[]) {if (entities.length === restoring.size && entities.every(e=>restoring.has(e))) return; restoring = new Set(entities); revision++; emit();},
     removeRestored(entity: string) {revision++; report = {...report,items:report.items.filter(i=>i.entityId !== entity)};emit();},
     acceptDeleted(a: unknown, l: unknown) {

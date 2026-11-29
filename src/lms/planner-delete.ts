@@ -169,9 +169,18 @@ export function startPlannerDeletion(
     }
   })();
   const complete = async (r: Journal) => {
-    const old = await readLifecycle(archiveKey(r));
+    const key = archiveKey(r);
+    const location = r.scopedArchive ? { schemaVersion: 3 as const, mutationId: r.requestId } : undefined;
+    const old = await readLifecycle(key);
     if (old && old.mutationId !== r.requestId) { await clear(r.noteId); return; }
-    if (old?.value === "expired" && old.mutationId === r.requestId) {
+    if (old && ["expired", "purging"].includes(old.value) && old.mutationId === r.requestId) {
+      await clear(r.noteId);
+      return;
+    }
+    if (old === null && location && r.phase !== "prepared" &&
+        await requestPlannerArchive(key, "manual", "GET", signal) === null &&
+        await readStoredArchive(key, user.id, signal, location) === null) {
+      await verify();
       await clear(r.noteId);
       return;
     }
@@ -179,8 +188,7 @@ export function startPlannerDeletion(
         !["deleting", "deleted"].includes(old.value)))
       throw new LmsRequestError("STORAGE_CONFLICT");
     const archive = snapshots.get(r.noteId) ?? await readStoredArchive(
-      archiveKey(r), user.id, signal,
-      r.scopedArchive ? { schemaVersion: 3, mutationId: r.requestId } : undefined,
+      key, user.id, signal, location,
     );
     if (!archive || archive.mutationId !== r.requestId || archive.value.id !== r.noteId)
       throw new LmsRequestError("INVALID_RESPONSE");
@@ -196,7 +204,9 @@ export function startPlannerDeletion(
       expiresAt: trashExpiry(deletedAt),
     };
     await persist(done);
-    const confirmedLifecycle = await writeLifecycle(done, "deleted", old?.archive);
+    const confirmedLifecycle = old?.value === "deleted"
+      ? old
+      : await writeLifecycle(done, "deleted", old?.archive);
     await verify();
     deleted?.(archive, confirmedLifecycle);
     await clear(r.noteId);

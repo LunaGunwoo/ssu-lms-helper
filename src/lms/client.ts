@@ -141,14 +141,15 @@ export async function requestPlannerDeletion(
 export async function requestPlannerArchive(
   key: string,
   area: "archives" | "lifecycle" | "binding" | "manual",
-  method: "GET" | "PUT",
+  method: "GET" | "PUT" | "DELETE",
   signal: AbortSignal,
   data?: unknown,
 ): Promise<unknown> {
   if (
     !/^[A-Za-z0-9_-]{1,2000}$/.test(key) ||
     !["archives", "lifecycle", "binding", "manual"].includes(area) ||
-    !["GET", "PUT"].includes(method)
+    (method === "DELETE" && area !== "manual") ||
+    !["GET", "PUT", "DELETE"].includes(method)
   )
     throw new LmsRequestError("INVALID_RESPONSE");
   return requestPlannerCustomJson(
@@ -157,6 +158,31 @@ export async function requestPlannerArchive(
     signal,
     data,
   );
+}
+
+export async function claimPlannerArchive(key: string, mutationId: string, signal: AbortSignal) {
+  const path = archiveClaimPath(key, mutationId);
+  const result = await requestCustomPage(path, "PUT", signal, { claimed: true });
+  if (!z.object({ data: z.object({ claimed: z.literal(true) }) }).safeParse(result.data).success)
+    throw new LmsRequestError("INVALID_RESPONSE");
+  // Canvas returns 201 only for the writer that creates the leaf.
+  if (result.status !== 201) throw new LmsRequestError("STORAGE_CONFLICT");
+}
+
+export async function releasePlannerArchive(key: string, mutationId: string, signal: AbortSignal) {
+  const path = archiveClaimPath(key, mutationId);
+  try {
+    await requestPlannerCustomJson(path, "DELETE", signal);
+  } catch (error) {
+    if (error instanceof LmsRequestError && error.code === "AUTH_REQUIRED") throw error;
+    if (await requestPlannerCustomJson(path, "GET", signal) !== null) throw error;
+  }
+}
+
+function archiveClaimPath(key: string, mutationId: string) {
+  if (!/^[A-Za-z0-9_-]{1,2000}$/.test(key) || !z.uuid().safeParse(mutationId).success)
+    throw new LmsRequestError("INVALID_RESPONSE");
+  return `/api/v1/users/self/custom_data/ssu_lms_todo/v1/manual/${key}/claims/${mutationId}?ns=app.ssu-lms-todo`;
 }
 
 export async function requestTrashCollection(
@@ -191,6 +217,15 @@ export async function requestPlannerArchiveRecord(
     method,
     signal,
     data,
+  );
+}
+
+export function requestPlannerArchiveBucket(key: string, signal: AbortSignal) {
+  if (!/^[A-Za-z0-9_-]{1,2000}$/.test(key))
+    throw new LmsRequestError("INVALID_RESPONSE");
+  return requestPlannerCustomJson(
+    `/api/v1/users/self/custom_data/ssu_lms_todo/v1/archive_records/${key}?ns=app.ssu-lms-todo`,
+    "GET", signal,
   );
 }
 
@@ -406,6 +441,15 @@ async function requestCustomJson(
   signal: AbortSignal,
   data?: unknown,
 ): Promise<unknown> {
+  return (await requestCustomPage(path, method, signal, data)).data;
+}
+
+function requestCustomPage(
+  path: string,
+  method: "GET" | "PUT" | "DELETE",
+  signal: AbortSignal,
+  data?: unknown,
+) {
   const headers: Record<string, string> = {
     Accept: "application/json",
     "X-Requested-With": "XMLHttpRequest",
@@ -414,13 +458,12 @@ async function requestCustomJson(
     headers["X-CSRF-Token"] = csrfToken();
   }
   if (method === "PUT") headers["Content-Type"] = "application/json";
-  const result = await requestJsonPage(path, signal, headers, {
+  return requestJsonPage(path, signal, headers, {
     method,
     ...(method === "PUT"
       ? { body: JSON.stringify({ ns: "app.ssu-lms-todo", data }) }
       : {}),
   });
-  return result.data;
 }
 
 async function requestJsonPage(
@@ -428,7 +471,7 @@ async function requestJsonPage(
   signal: AbortSignal,
   headers: Record<string, string>,
   probe?: { method: "GET" | "POST" | "PUT" | "DELETE"; body?: string },
-): Promise<{ data: unknown; url: string; link: string | null }> {
+) {
   signal.throwIfAborted();
   const url = new URL(path, "https://canvas.ssu.ac.kr");
   if (!isCanvasUrl(url.href)) throw new LmsRequestError("INVALID_RESPONSE");
@@ -447,6 +490,10 @@ async function requestJsonPage(
   try {
     const response = await fetch(url.href, {
       credentials: "same-origin",
+      ...(/^\/api\/v1\/(?:planner_notes(?:\/|$)|planner\/overrides(?:\/|$)|files\/|folders\/|users\/self\/(?:custom_data\/ssu_lms_todo\/|folders\/))/.test(url.pathname)
+        ? { cache: "no-store" as const } : {}),
+      ...(/^\/api\/v1\/(?:planner_notes|files)\/[1-9]\d*$/.test(url.pathname)
+        ? { redirect: "error" as const } : {}),
       headers,
       signal: controller.signal,
       ...(probe ? { ...probe, redirect: "error" as const } : {}),
@@ -487,7 +534,7 @@ async function requestJsonPage(
       (data === null || typeof data !== "object" || Array.isArray(data))
     )
       throw new LmsRequestError("INVALID_RESPONSE");
-    return { data, url: response.url, link: response.headers.get("Link") };
+    return { data, url: response.url, link: response.headers.get("Link"), status: response.status };
   } catch (error) {
     signal.throwIfAborted();
     if (timedOut) throw new LmsRequestError("REQUEST_TIMEOUT");

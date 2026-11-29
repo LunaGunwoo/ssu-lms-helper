@@ -78,7 +78,7 @@ it('reads all contexts and dates, normalizes notes and joins only note overrides
   expect(fetchMock.mock.calls.map(call => call[0])).toEqual([
     `${origin}/api/v1/planner_notes?per_page=100`, `${origin}/api/v1/planner/overrides?per_page=100`,
   ]);
-  for (const [, init] of fetchMock.mock.calls) expect(init).toEqual({ credentials: 'same-origin',
+  for (const [, init] of fetchMock.mock.calls) expect(init).toEqual({ credentials: 'same-origin', cache: 'no-store',
     headers: { Accept: 'application/json', 'X-Requested-With': 'XMLHttpRequest' }, signal: expect.any(AbortSignal) });
 });
 

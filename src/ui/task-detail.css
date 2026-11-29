@@ -63,6 +63,7 @@
   background: white;
 }
 .task-detail-footer:has(> .task-file-footer) {
+  flex-wrap: wrap;
   padding-block: 0;
   align-items: center;
 }
@@ -154,7 +155,7 @@
   margin: 2px 0 0;
   color: #596477;
 }
-.task-file-footer + .planner-submit {
+.task-file-footer + .task-detail-actions .planner-submit {
   flex-shrink: 0;
   min-height: 24px;
   padding: 0 10px;
@@ -202,6 +203,14 @@
 .planner-submit:hover:not(:disabled) {
   filter: brightness(0.94);
 }
+.planner-submit-danger-outline {
+  background: #fff;
+  color: #a52f2b;
+  box-shadow: inset 0 0 0 1px currentColor;
+}
+.planner-submit-danger {
+  background: #a52f2b;
+}
 .planner-save-action {
   position: relative;
   display: inline-flex;
@@ -223,22 +232,12 @@
 .planner-save-action:focus-within .planner-save-hint {
   visibility: visible;
 }
-.task-confirm-delete,
 .task-cancel {
   border: 1px solid transparent;
   border-radius: 8px;
   padding: 6px 14px;
   font-weight: 600;
   cursor: pointer;
-}
-.task-confirm-delete {
-  background: #d9534f;
-  color: #fff;
-}
-.task-confirm-delete:hover:not(:disabled) {
-  background: #c64743;
-}
-.task-cancel {
   background: transparent;
   color: #666;
 }

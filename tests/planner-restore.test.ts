@@ -47,38 +47,18 @@ beforeEach(() => {
     vi.mocked(getJson).mockResolvedValue({ id: 7 });
 });
 afterEach(() => { controller.abort(); vi.useRealTimers(); });
-it.each([false, true])('clears only the completed restore notice after three seconds (common=%s)', async common => {
-    if (common) {
-        (remote.archives as any).value.courseId = '7';
-        vi.mocked(getJson).mockRejectedValue(new LmsRequestError('AUTH_REQUIRED', 403));
-    }
+it('completes restoration without publishing a success notice or creating a timer', async () => {
     await start().restore(entity);
-    expect(states[entity]?.message).toContain('복원했습니다.');
-    await vi.advanceTimersByTimeAsync(2999);
-    expect(states[entity]?.message).toContain('복원했습니다.');
-    await vi.advanceTimersByTimeAsync(1);
     expect(states[entity]).toBeUndefined();
+    expect(accept).toHaveBeenCalledOnce();
+    expect(refresh).toHaveBeenCalledWith(entity);
+    expect(vi.getTimerCount()).toBe(0);
 });
 it('keeps an unresolved restore notice until it is resolved', async () => {
     vi.mocked(requestPlannerNote).mockRejectedValue(new Error('offline'));
     await start().restore(entity);
     await vi.advanceTimersByTimeAsync(3000);
     expect(states[entity]).toMatchObject({ uncertain: true, message: expect.stringContaining('확인 필요') });
-});
-it('does not let an earlier success timer remove a later failure notice', async () => {
-    const actions = start();
-    await actions.restore(entity);
-    await actions.restore(entity);
-    const failure = states[entity];
-    expect(failure?.message).toContain('복원하지 못했습니다.');
-    await vi.advanceTimersByTimeAsync(3000);
-    expect(states[entity]).toBe(failure);
-});
-it('cancels notice timers when the account session ends', async () => {
-    await start().restore(entity);
-    expect(vi.getTimerCount()).toBe(1);
-    controller.abort();
-    expect(vi.getTimerCount()).toBe(0);
 });
 it('restores content, seconds, completion and stable binding before removing archive', async () => {
     await start().restore(entity);
@@ -111,7 +91,8 @@ it('falls back to common only after confirmed course denial; network failures do
     vi.mocked(getJson).mockRejectedValue(new LmsRequestError('AUTH_REQUIRED', 403));
     await start().restore(entity);
     expect(requestPlannerNote).toHaveBeenCalledWith(expect.objectContaining({ courseId: null }), controller.signal);
-    expect(states[entity]?.message).toContain('공통');
+    expect(accept).toHaveBeenCalledWith(expect.objectContaining({ courseId: null }));
+    expect(states[entity]).toBeUndefined();
     expect(fatal).not.toHaveBeenCalled();
 });
 it('retains archive on an unconfirmed course request failure', async () => {
@@ -120,6 +101,7 @@ it('retains archive on an unconfirmed course request failure', async () => {
     await start().restore(entity);
     expect(requestPlannerNote).not.toHaveBeenCalled();
     expect(remote.archives).toBeDefined();
+    expect(states[entity]?.message).toContain('복원하지 못했습니다.');
 });
 it('lost POST response survives restart and connects an explicitly selected new note without POST repetition', async () => {
     const send = vi.mocked(requestPlannerNote).getMockImplementation()!;
@@ -147,7 +129,7 @@ it('known ID resumes completion failure without another Note POST', async () => 
 it('reconciles archive cleanup after its response is lost', async () => {
     vi.mocked(deleteExpiredArchive).mockImplementation(async () => { delete remote.archives; throw new Error('lost'); });
     await start().restore(entity);
-    expect(states[entity]?.uncertain).toBe(false);
+    expect(states[entity]).toBeUndefined();
     expect(local).toEqual({});
 });
 it('cleanup failure resumes only the same restore and never recreates it', async () => {

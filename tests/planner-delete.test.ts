@@ -211,6 +211,21 @@ it("retries metadata only after deletion was confirmed", async () => {
   expect(requestPlannerDeletion).toHaveBeenCalledOnce();
   expect(records).toEqual({});
 });
+it.each([false, true])("clears a confirmed delete journal only when the original and both remote records are gone (archive remains=%s)", async remaining => {
+  storage.remove.mockRejectedValue(new Error("offline"));
+  const api = start();
+  expect(await api.remove("1")).toBe(false);
+  expect(Object.keys(records)).toHaveLength(1);
+  storage.remove.mockImplementation(async (key: string) => { delete records[key]; });
+  lifecycle = null;
+  if (!remaining) archives.clear();
+  const remote = vi.mocked(requestPlannerArchive);
+  remote.mockClear();
+  expect(await api.recheck("1")).toBe(!remaining);
+  expect(Object.keys(records)).toHaveLength(remaining ? 1 : 0);
+  expect(requestPlannerDeletion).toHaveBeenCalledOnce();
+  expect(remote.mock.calls.every(([, , method]) => method === "GET")).toBe(true);
+});
 it("does not treat forbidden access as deletion and rejects another owner", async () => {
   vi.mocked(getJsonPage).mockRejectedValueOnce(
     new LmsRequestError("AUTH_REQUIRED", 403),

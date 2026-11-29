@@ -11,7 +11,15 @@ import {readArchivedMemo, readStoredArchive, startTrash, type TrashReport} from 
 import {sourceKey} from '../src/personal/model';
 const user={id:'42',loginId:'fixture'};
 afterEach(()=>{vi.unstubAllGlobals();vi.useRealTimers();});
-it.each([[false,false,false],[true,false,false],[false,true,false],[false,false,true]])('round trips Planner records, completed=%s lost=%s long memo=%s',async (completed,lost,longMemo)=>{
+it.each([
+  [false, false, false, 'none'],
+  [true, false, false, 'none'],
+  [false, true, false, 'none'],
+  [false, false, true, 'none'],
+  [false, false, false, 'claim taken'],
+  [false, false, false, 'lifecycle changed'],
+] as const)(
+  'round trips Planner records, completed=%s lost=%s long memo=%s conflict=%s',async (completed,lost,longMemo,conflict)=>{
   vi.useFakeTimers();local.value={};document.cookie='_csrf_token=synthetic';
   const notes:any[]=longMemo?[]:[{id:1,user_id:42,title:'Synthetic',details:'Memo',course_id:null,todo_date:new Date().toISOString(),workflow_state:'active'}];
   const overrides:any[]=completed?[{id:7,user_id:42,plannable_type:'planner_note',plannable_id:1,marked_complete:true,dismissed:false,workflow_state:'active'}]:[];
@@ -24,7 +32,16 @@ it.each([[false,false,false],[true,false,false],[false,true,false],[false,false,
     if(p==='/api/v1/users/self/profile')out={id:42,login_id:'fixture'};
     else if(p.startsWith(prefix)){
       const key=p.slice(prefix.length);
-      if(method==='PUT'){data[key]=JSON.parse(init.body as string).data;out={data:data[key]};}
+      if(method==='PUT'){
+        if (key.includes('/claims/') && !Object.hasOwn(data, key)) {
+          status = 201;
+          if (conflict === 'lifecycle changed') {
+            const lifecycleKey = key.slice(0, key.indexOf('/claims/')) + '/lifecycle';
+            data[lifecycleKey] = { ...data[lifecycleKey], value: 'expired' };
+          }
+        }
+        data[key]=JSON.parse(init.body as string).data;out={data:data[key]};
+      }
       else if(method==='DELETE'){out={data:data[key]};delete data[key];}
       else if(key==='manual'||key==='archives'){
         const d:Record<string,any>={};for(const [k,v] of Object.entries(data))if(k.startsWith(key+'/')){const a=k.split('/');if(key==='manual')(d[a[1]!]??={})[a[2]!]=v;else d[a[1]!]=v;}out={data:d};
@@ -109,18 +126,44 @@ it.each([[false,false,false],[true,false,false],[false,true,false],[false,false,
       expect(await readArchivedMemo(key, record!, user.id, abort.signal)).toBe(details);
     }
     calls.length=0;
+    const claimKey = `manual/${key}/claims/${archive.mutationId}`;
+    if (conflict === 'claim taken') data[claimKey] = { claimed: true };
     const restore=startPlannerRestore(user,abort.signal,s=>{states=s;},accepted,patch,()=>{throw new Error('fatal');});
     await restore.restore('planner:1');
+    if (conflict !== 'none') {
+      expect(calls).toContain('PUT ' + prefix + claimKey);
+      expect(calls).not.toContain('POST /api/v1/planner_notes');
+      expect(calls).not.toContain('PUT ' + prefix + `manual/${key}/binding`);
+      expect(states['planner:1']?.message).toContain('복원하지 못했습니다');
+      expect(data[archivePath]).toEqual(archive);
+      expect(local.value).toEqual({});
+      if (conflict === 'lifecycle changed') {
+        expect(calls).toContain('DELETE ' + prefix + claimKey);
+        expect(data[claimKey]).toBeUndefined();
+        expect(data[`manual/${key}/lifecycle`].value).toBe('expired');
+      }
+      return;
+    }
     if(lost){
       expect(states['planner:1']?.uncertain).toBe(true);
       await restore.recheck('planner:1');
       expect(states['planner:1']?.candidates?.map(n=>n.id)).toEqual(['2']);
       await restore.connect('planner:1','2');
       expect(calls.filter(c=>c==='POST /api/v1/planner_notes')).toHaveLength(1);
-      expect(states['planner:1']?.uncertain).toBe(false);return;
+      expect(states['planner:1']).toBeUndefined();return;
     }
-    expect(states['planner:1']?.uncertain).toBe(false);
-    expect(calls).toHaveLength(completed?21:20);
+    expect(states['planner:1']).toBeUndefined();
+    expect(calls).toHaveLength(completed?25:24);
+    expect(calls.filter(call => call.endsWith('/profile'))).toHaveLength(7);
+    const claimPath = prefix + claimKey;
+    const claimIndex = calls.indexOf('PUT ' + claimPath);
+    expect(claimIndex).toBeLessThan(calls.indexOf('POST /api/v1/planner_notes'));
+    expect(calls.slice(claimIndex - 1, claimIndex + 2)).toEqual([
+      'GET /api/v1/users/self/profile',
+      'PUT ' + claimPath,
+      'GET ' + prefix + `manual/${key}/lifecycle`,
+    ]);
+    expect(calls).toContain('DELETE ' + claimPath);
     expect(calls.filter(c=>c==='GET /api/v1/planner_notes')).toHaveLength(1);
     expect(calls.filter(c=>c==='GET /api/v1/planner/overrides')).toHaveLength(0);
     expect(accepted).toHaveBeenCalledWith(expect.objectContaining({id:'2',markedComplete:completed,details}));

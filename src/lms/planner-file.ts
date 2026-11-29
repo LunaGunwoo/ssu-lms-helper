@@ -154,6 +154,32 @@ export async function removeEmptyMemoFolder(user: CurrentUser, folder: string, s
   await requestPersonalFileJson({ deleteFolderId: id }, signal);
 }
 
+export async function verifyPlannerMemoAbsent(user: CurrentUser, details: string, signal: AbortSignal) {
+  const ref = memoFileReference(details);
+  if (!ref) throw new LmsRequestError('INVALID_RESPONSE');
+  const { files } = await readFiles(user, ref.folder, signal);
+  if (files.some(file => file.id === ref.fileId)) throw new LmsRequestError('STORAGE_CONFLICT');
+  const response = await fetch(fileUrl(ref.fileId), {
+    mode: 'same-origin', credentials: 'same-origin', redirect: 'follow', cache: 'no-store',
+    signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
+  });
+  await response.body?.cancel();
+  await checkUser(user, signal);
+  if (new URL(response.url).origin !== canvas) throw new LmsRequestError('INVALID_RESPONSE');
+  if (response.status === 404 || response.status === 410) return;
+  // Deleted download URLs can redirect back to a Canvas HTML page.
+  if (response.ok && response.redirected && response.headers.get('content-type')?.split(';')[0] === 'text/html' &&
+      !response.headers.has('content-disposition')) {
+    try { await personalJson(`/api/v1/files/${ref.fileId}`, signal); }
+    catch (error) {
+      if (!(error instanceof LmsRequestError) || ![404, 410].includes(error.status ?? 0)) throw error;
+      await checkUser(user, signal);
+      return;
+    }
+  }
+  throw new LmsRequestError('STORAGE_CONFLICT');
+}
+
 export async function removePlannerMemoFile(user: CurrentUser, details: string, signal: AbortSignal, expiredFolder = false) {
   const ref = memoFileReference(details);
   if (!ref) return;
@@ -172,7 +198,7 @@ export async function removePlannerMemoFile(user: CurrentUser, details: string, 
       .map(entry => entry.lifecycle?.archive?.summary.memoFileDetails ?? "");
     const used = new Set(active.filter(note => note.workflowState === "active").map(note => note.details)
       .concat(archived).map(memoFileReference)
-      .filter(pointer => pointer?.folder === ref.folder).map(pointer => pointer?.fileId));
+      .map(pointer => pointer?.fileId));
     await checkUser(user, signal);
     for (const file of candidates) {
       if (used.has(file.id)) continue;
