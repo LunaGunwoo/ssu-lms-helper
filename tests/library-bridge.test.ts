@@ -1,5 +1,5 @@
 import { beforeEach, expect, it, vi } from 'vitest';
-import { reservationsUrl, type LibraryAction, type LibrarySnapshot, type LibraryView, type Seat } from '../src/library/seat-renewal';
+import { reservationsUrl, type LibraryAction, type LibrarySnapshot, type LibraryTarget, type LibraryView, type Seat } from '../src/library/seat-renewal';
 
 const mock = vi.hoisted(() => ({
   onMessage: vi.fn(), onAlarm: vi.fn(), onRemoved: vi.fn(), contexts: vi.fn(),
@@ -34,7 +34,7 @@ let page: LibrarySnapshot | undefined;
 let saved: object;
 let now: number;
 
-function request(action: LibraryAction, desired?: Seat, url = 'chrome-extension://extension/popup.html') {
+function request(action: LibraryAction, desired?: LibraryTarget, url = 'chrome-extension://extension/popup.html') {
   const receive = mock.onMessage.mock.lastCall![0];
   return new Promise<LibraryView>(resolve => receive({
     type: 'LIBRARY_CARD', action, key: desired?.key, used: desired?.used,
@@ -64,7 +64,8 @@ beforeEach(() => {
   mock.create.mockResolvedValue({ id: 100 });
   mock.activate.mockResolvedValue({ id: 100, windowId: 9 });
   mock.send.mockImplementation(async (_tab, message) =>
-    message.type === 'LIBRARY_INSPECT' ? page : mock.confirm(message.target));
+    message.type === 'LIBRARY_INSPECT' ? page
+      : message.type === 'LIBRARY_CONFIRM' ? mock.confirm(message.target) : undefined);
   mock.reload.mockImplementation(async () => {
     if (page) page = { ...page, documentId: page.documentId + '-reloaded' };
   });
@@ -86,6 +87,126 @@ function pageChanged(tabId = 100, url = reservationsUrl) {
     id: 'extension', url, frameId: 0, tab: { id: tabId },
   }, () => {});
 }
+
+function tabRequest(action: 'status' | 'resume' | 'auto-on' | 'auto-reserve' | 'auto-off', sender = {}, documentId = page?.documentId) {
+  const receive = mock.onMessage.mock.lastCall![0];
+  return new Promise<LibraryView | null>(resolve => receive({
+    type: 'LIBRARY_TAB', action, documentId, key: seat.key, used: seat.used,
+  }, { id: 'extension', url: reservationsUrl, frameId: 0, tab: { id: 100 }, ...sender }, resolve));
+}
+
+it('refreshes a foreground empty or reserved tab once and lets a manual refresh bypass that interval', async () => {
+  const reserved = {
+    documentId: 'reserved-document', account: 'patron-one',
+    status: 'reserved' as const, reservationName: seat.name, reservationKey: seat.key,
+  };
+  page = { documentId: 'empty-document', account: 'patron-one', status: 'empty' };
+  await connect();
+  mock.reload.mockImplementationOnce(async () => { page = reserved; });
+  expect(await tabRequest('resume')).toMatchObject({
+    status: 'reserved', reservationName: seat.name, autoEnabled: false,
+  });
+  expect(await request('status')).toMatchObject({ status: 'reserved' });
+  expect(await tabRequest('auto-on')).toMatchObject({ autoEnabled: false });
+  expect(await tabRequest('resume')).toMatchObject({ status: 'reserved' });
+  expect(mock.reload).toHaveBeenCalledTimes(1);
+  mock.reload.mockImplementationOnce(async () => { show(); });
+  expect(await request('refresh')).toMatchObject({ status: 'seat', seat });
+  expect(await tabRequest('resume')).toMatchObject({ status: 'seat' });
+  expect(mock.reload).toHaveBeenCalledTimes(2);
+  expect(mock.confirm).not.toHaveBeenCalled();
+});
+
+function showReserved(key = seat.key) {
+  page = {
+    status: 'reserved', reservationName: seat.name, reservationKey: key,
+    documentId: 'reserved-document', account: 'patron-one',
+  };
+}
+
+it('keeps a reserved auto renewal through worker restart and entry, then renews once for the same reservation', async () => {
+  showReserved();
+  await connect();
+  expect(await tabRequest('auto-reserve')).toMatchObject({ autoWaiting: true, autoEnabled: false });
+  expect(await request('status')).toMatchObject({ autoWaiting: true });
+  expect(mock.alarmCreate).toHaveBeenCalledWith('library-renewal', { periodInMinutes: 1 });
+  installLibraryBridge();
+  expect(await alarm()).toMatchObject({ status: 'reserved', autoWaiting: true });
+  expect(mock.confirm).not.toHaveBeenCalled();
+  page = { documentId: 'entry-document', account: 'patron-one', status: 'entry' };
+  expect(await alarm()).toMatchObject({ status: 'entry', autoWaiting: true, autoEnabled: false });
+  expect(mock.confirm).not.toHaveBeenCalled();
+  show({ renewable: true });
+  expect(await alarm()).toMatchObject({ status: 'seat', autoEnabled: true, result: 'renewed' });
+  expect(await tabRequest('status')).not.toHaveProperty('autoWaiting');
+  expect(mock.confirm).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ key: seat.key, used: 0 }));
+  await alarm();
+  expect(mock.confirm).toHaveBeenCalledTimes(1);
+});
+
+it.each(['different-time', 'other-account', 'cancel', 'close', 'empty', 'away'] as const)(
+  'clears the reservation intent on %s before an eligible seat can renew',
+  async cause => {
+    showReserved();
+    await connect();
+    expect(await request('auto-reserve', { key: seat.key })).toMatchObject({ autoWaiting: true });
+    if (cause === 'cancel') await tabRequest('auto-off');
+    if (cause === 'close') mock.onRemoved.mock.lastCall![0](100);
+    if (cause === 'empty' || cause === 'away') {
+      page = { documentId: 'other-document', account: 'patron-one', status: cause };
+      await alarm();
+    }
+    show(
+      { renewable: true, ...(cause === 'different-time' ? { key: 'same-seat-different-time' } : {}) },
+      cause === 'other-account' ? 'other-patron' : undefined,
+    );
+    const result = await alarm();
+    expect(result.autoWaiting).toBeUndefined();
+    expect(result.autoEnabled ?? false).toBe(false);
+    expect(mock.confirm).not.toHaveBeenCalled();
+  },
+);
+
+it.each(['login', 'entry', 'busy'] as const)('leaves the official %s screen in place on tab resume', async status => {
+  page = { documentId: 'library-document', account: 'patron-one', status: 'empty' };
+  await connect();
+  page = status === 'login'
+    ? { documentId: 'library-document', status: 'login', loginPage: false }
+    : { documentId: 'library-document', status, account: 'patron-one' };
+  await tabRequest('resume');
+  expect(mock.reload).not.toHaveBeenCalled();
+});
+
+it('restricts tab controls to the linked top-level OASIS document and leaves status reads side-effect free', async () => {
+  expect(await tabRequest('status')).toBeNull();
+  await connect();
+  expect(await tabRequest('status', { tab: { id: 101 } })).toBeNull();
+  expect(await tabRequest('status', { tab: { id: 100, incognito: true } })).toBeNull();
+  expect(await tabRequest('auto-on', { frameId: 1 })).toBeNull();
+  expect(await tabRequest('auto-on', { url: 'https://oasis.ssu.ac.kr/login' })).toBeNull();
+  expect(await tabRequest('auto-on', {}, 'old-document')).toBeNull();
+  expect(await tabRequest('status')).toMatchObject({ status: 'seat', autoEnabled: false });
+  expect(mock.reload).not.toHaveBeenCalled();
+  show({}, 'patron-two');
+  expect(await tabRequest('auto-on')).toMatchObject({ autoEnabled: false });
+  expect(mock.reload).not.toHaveBeenCalled();
+});
+
+it('shares auto renewal state and preserves pending verification when the tab stops it', async () => {
+  const initial = { ...seat, renewable: true };
+  show(initial);
+  await connect();
+  mock.confirm.mockResolvedValueOnce('confirm-clicked');
+  expect(await tabRequest('auto-on')).toMatchObject({ autoEnabled: true, pending: 'checking' });
+  expect(await request('status')).toMatchObject({ autoEnabled: true, pending: 'checking' });
+  expect(await tabRequest('auto-off')).toMatchObject({ autoEnabled: false, pending: 'checking' });
+  expect(mock.send).toHaveBeenCalledWith(100, { type: 'LIBRARY_TAB_CHANGED' }, { frameId: 0 });
+  show({ used: 1 });
+  expect(await request('status')).toMatchObject({ autoEnabled: false, result: 'renewed' });
+  expect(mock.confirm).toHaveBeenCalledOnce();
+  await request('auto-on', { ...seat, used: 1 });
+  expect(await tabRequest('status')).toMatchObject({ autoEnabled: true });
+});
 
 it('restores Auto Renew across worker restart and renews once per eligible round', async () => {
   expect(await connect()).toMatchObject({ seat });

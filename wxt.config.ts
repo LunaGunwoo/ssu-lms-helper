@@ -29,6 +29,9 @@ export default defineConfig({
     permissions: ['storage', 'alarms'],
     host_permissions: ['https://canvas.ssu.ac.kr/*'],
     optional_host_permissions: ['file:///*'],
-    web_accessible_resources: [{ resources: ['memo-mermaid.js'], matches: ['https://canvas.ssu.ac.kr/*'] }],
+    web_accessible_resources: [
+      { resources: ['memo-mermaid.js'], matches: ['https://canvas.ssu.ac.kr/*'] },
+      { resources: ['icon/32.png', 'icon/library-off.png'], matches: ['https://oasis.ssu.ac.kr/*'] },
+    ],
   },
 });

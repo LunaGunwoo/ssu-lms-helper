@@ -58,7 +58,7 @@ export default defineBackground(() => {
   const peers = new Map<string, { tab: number; frame: number; user: unknown }>();
   browser.runtime.onMessage.addListener((message: unknown, sender, sendResponse) => {
     if (typeof message === 'object' && message && 'type' in message &&
-        (message.type === 'LIBRARY_CARD' || message.type === 'LIBRARY_PAGE')) return;
+        (message.type === 'LIBRARY_CARD' || message.type === 'LIBRARY_PAGE' || message.type === 'LIBRARY_TAB')) return;
     if (typeof message === 'object' && message && 'type' in message && message.type === 'OPEN_MEMO_FILE') {
       void openMemoFile('href' in message ? message.href : undefined, sender).then(sendResponse);
       return true;

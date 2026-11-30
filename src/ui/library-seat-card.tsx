@@ -1,8 +1,11 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { RefreshCw } from 'lucide-react';
-import { remainingMinutes, type LibraryAction, type LibraryResult, type LibraryView, type Seat } from '../library/seat-renewal';
+import {
+  canStartLibraryAuto, libraryAutoControl, remainingMinutes, type LibraryAction, type LibraryResult,
+  type LibraryTarget, type LibraryView,
+} from '../library/seat-renewal';
 
-export type LibraryCommand = (action: LibraryAction, seat?: Seat) => Promise<LibraryView>;
+export type LibraryCommand = (action: LibraryAction, target?: LibraryTarget) => Promise<LibraryView>;
 
 const messages: Partial<Record<LibraryView['status'], string>> = {
   login: '도서관 로그인이 필요합니다.',
@@ -11,6 +14,7 @@ const messages: Partial<Record<LibraryView['status'], string>> = {
   'load-error': '예약현황을 불러오지 못했습니다.',
   busy: '도서관 화면에서 진행 중인 작업을 확인하세요.',
   empty: '이용 중인 좌석이 없습니다.',
+  reserved: '자동연장을 미리 예약할 수 있어요.',
   unsupported: '연장할 좌석을 확인할 수 없습니다. 예약현황을 확인하세요.',
   entry: '도서관 출입 확인이 필요합니다.',
   error: '도서관 연결 상태를 확인하지 못했습니다.',
@@ -34,12 +38,12 @@ export function LibrarySeatCard({ command }: { command: LibraryCommand }) {
   const revision = useRef(0);
   const inFlight = useRef<LibraryAction | undefined>(undefined);
 
-  async function run(action: LibraryAction, seat?: Seat) {
+  async function run(action: LibraryAction, target?: LibraryTarget) {
     if (inFlight.current && (action === 'status' || inFlight.current !== 'status')) return;
     const request = ++revision.current;
     inFlight.current = action;
     if (action !== 'status') setBusy(true);
-    const next = await command(action, seat).catch(() => undefined);
+    const next = await command(action, target).catch(() => undefined);
     if (revision.current === request) {
       setNow(Date.now());
       setView(next ?? { status: 'error' });
@@ -68,14 +72,17 @@ export function LibrarySeatCard({ command }: { command: LibraryCommand }) {
     };
   }, [command]);
 
-  const { seat, status, pending, result, blocked, autoEnabled } = view;
+  const { seat, reservationName, status, pending, result, autoEnabled, autoWaiting } = view;
   const needsReservations = status === 'away' || status === 'load-error';
   const needsConnection = status === 'disconnected' || status === 'error' ||
     status === 'loading' || status === 'login' || needsReservations;
   const needsTab = status === 'entry' || status === 'busy';
-  const canStart = seat?.canWait && !blocked && !pending;
-  const canRenew = !autoEnabled && canStart && seat?.renewable;
-  const notice = status === 'entry' || status === 'login' || needsReservations ? messages[status]
+  const canStart = canStartLibraryAuto(view);
+  const canRenew = !autoEnabled && !autoWaiting && canStart && seat?.renewable;
+  const control = libraryAutoControl(view);
+  const notice = status === 'entry' || status === 'login' || status === 'busy' || needsReservations ? messages[status]
+    : autoWaiting ? '좌석 이용이 확인되면 자동으로 시작돼요.'
+    : status === 'reserved' ? messages.reserved
     : pending === 'checking' ? '도서관 연장 상태 확인 중'
       : result && status !== 'loading' ? results[result] : messages[status];
 
@@ -95,27 +102,27 @@ export function LibrarySeatCard({ command }: { command: LibraryCommand }) {
         )}
       </header>
       {needsConnection && notice && <p className="library-seat-note" role="status">{notice}</p>}
-      {(seat || autoEnabled) && (
-        <>
-          <div className="library-seat-row">
-            {seat && (
-              <div className="library-seat-info">
-                <strong title={seat.name}>{seat.name}</strong>
-                <div className="library-seat-meta">
-                  <span>{seat.endsAt === undefined ? '잔여시간 확인 필요' : `잔여 ${remainingMinutes(seat.endsAt, now)}분`}</span>
-                  <span>연장 {seat.used}/{seat.limit}회</span>
-                </div>
+      {(seat || reservationName || autoEnabled || autoWaiting) && (
+        <div className="library-seat-row">
+          {seat && (
+            <div className="library-seat-info">
+              <strong title={seat.name}>{seat.name}</strong>
+              <div className="library-seat-meta">
+                <span>{seat.endsAt === undefined ? '잔여시간 확인 필요' : `잔여 ${remainingMinutes(seat.endsAt, now)}분`}</span>
+                <span>연장 {seat.used}/{seat.limit}회</span>
               </div>
-            )}
-            {(autoEnabled || canStart) && (
-              <button type="button" className="library-auto-toggle" data-active={autoEnabled || undefined}
-                disabled={busy} onClick={() => autoEnabled ? void run('auto-off') : void run('auto-on', seat)}>
-                {autoEnabled ? '자동연장 중지' : '자동연장 시작'}
-              </button>
-            )}
-          </div>
-          <p className="library-seat-note">도서관 탭을 닫으면 연장도 종료됩니다.</p>
-        </>
+            </div>
+          )}
+          {reservationName && (
+            <div className="library-seat-info"><strong title={reservationName}>{reservationName} · 예약됨</strong></div>
+          )}
+          {control && (
+            <button type="button" className="library-auto-toggle" data-active={autoEnabled || undefined}
+              disabled={busy} onClick={() => void run(control.action, control.target)}>
+              {control.label}
+            </button>
+          )}
+        </div>
       )}
       {!needsConnection && notice && <span className="library-seat-info" role="status">{notice}</span>}
       {(needsTab || canRenew) && (

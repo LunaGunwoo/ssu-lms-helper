@@ -1,0 +1,75 @@
+:host {
+  all: initial;
+  display: block;
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  color: #273540;
+  font: 13px/1.5 system-ui, sans-serif;
+  color-scheme: light;
+}
+:host([data-locked]) { z-index: 2147483647; }
+[hidden] { display: none !important; }
+.veil {
+  position: fixed;
+  inset: 0;
+  border: 8px solid;
+  border-image: repeating-linear-gradient(45deg, #aecbd1 0 1px, #e5f2f4 1px 9px) 8;
+  background: #eef4f58c;
+  backdrop-filter: blur(.9px) saturate(.65);
+  cursor: not-allowed;
+}
+:host(:not([data-active]):not([data-waiting])) .veil {
+  background: #f2f2f28c;
+  backdrop-filter: blur(.9px) grayscale(1);
+}
+.notice {
+  position: relative;
+  box-sizing: border-box;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 6px 12px;
+  margin: 8px;
+  padding: 12px 16px;
+  border: 1px solid #dce4e6;
+  border-radius: 8px;
+  background: #e7ecef;
+}
+:host([data-waiting]) .notice { background: #d6eef1; }
+:host([data-active]) .notice { background: #145568; color: #fff; }
+.icon { padding: 6px; border-radius: 6px; background: #e5f2f4; }
+.brand, .copy { margin: 0; color: #46576a; }
+:host([data-active]) :is(.brand, .copy) { color: #e5f2f4; }
+h1 { margin: 0; font-size: 18px; line-height: 1.3; }
+.controls { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.status { font-size: 16px; font-weight: 650; overflow-wrap: anywhere; }
+.status-announcement {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.controls .library-auto-toggle {
+  min-width: 148px;
+  min-height: 44px;
+  padding: 8px 16px;
+  font-size: 16px;
+  font-weight: 700;
+}
+:host([data-active]) .library-auto-toggle[data-active] { background: #fff; color: #145568; }
+:host([data-active]) .library-auto-toggle[data-active]:hover { background: #e5f2f4; }
+:host([data-active]) :focus-visible { outline-color: #fff; }
+.library-auto-toggle[aria-disabled="true"] { opacity: .6; cursor: wait; }
+.copy { grid-column: 2 / -1; }
+.copy p { margin: 0; }
+a { color: #145568; }
+:focus-visible { outline: 2px solid #1688a2; outline-offset: 2px; }
+@media (max-width: 610px) {
+  .notice { grid-template-columns: auto minmax(0, 1fr); padding: 10px 12px; }
+  .controls, .copy { grid-column: 1 / -1; }
+  .controls .library-auto-toggle { width: 100%; }
+}

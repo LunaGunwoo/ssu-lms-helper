@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { expect, it, vi } from 'vitest';
-import { currentSeat, libraryAccount, remainingMinutes, renewalConfirmation, watchRenewalNotice } from '../src/library/seat-renewal';
+import { currentSeat, libraryAccount, readSeatReservation, remainingMinutes, renewalConfirmation, watchRenewalNotice } from '../src/library/seat-renewal';
 
 function reservations() {
   const root = document.createElement('ik-seat-reservations');
@@ -34,6 +34,21 @@ it('identifies the active seat before and after the official renew button become
   expect(currentSeat(root)?.seat).toMatchObject({ key: seat.seat.key, used: 1 });
   root.querySelector('.ikc-panel-content span')!.textContent = '2 / 2';
   expect(currentSeat(root)?.seat).toMatchObject({ key: seat.seat.key, used: 2, canWait: false });
+});
+
+it('recognizes an OASIS booking before use starts without treating it as renewable', () => {
+  const root = reservations();
+  root.querySelector('button[color="primary"]')!.remove();
+  root.querySelector('.ikc-panel-content li')!.remove();
+  const action = root.querySelector('button[color="accent"]')!;
+  action.textContent = '예약취소';
+  expect(readSeatReservation(root)).toEqual({
+    status: 'reserved', reservationName: '마루열람실 42',
+    reservationKey: JSON.stringify(['마루열람실 42', '11/28 10:00']),
+  });
+  expect(currentSeat(root)).toBeUndefined();
+  action.textContent = '반납';
+  expect(readSeatReservation(root)).toBeUndefined();
 });
 
 it('reads only a live patron identity from the site login profile', () => {

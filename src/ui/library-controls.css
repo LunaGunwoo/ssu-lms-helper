@@ -1,0 +1,8 @@
+.library-seat-actions button, .library-auto-toggle, .library-connect {
+  min-height: 30px; padding: 4px 8px; border: 1px solid #aecbd1; border-radius: 5px;
+  color: #145568; background: #fff; font: inherit; cursor: pointer;
+}
+.library-seat-actions button:hover:enabled, .library-auto-toggle:hover:enabled, .library-connect:hover:enabled { background: #e5f2f4; }
+.library-seat-actions button:disabled, .library-auto-toggle:disabled, .library-connect:disabled { opacity: .6; cursor: wait; }
+.library-auto-toggle[data-active] { border-color: #145568; color: #fff; background: #145568; }
+.library-auto-toggle[data-active]:hover:enabled { background: #0d4757; }

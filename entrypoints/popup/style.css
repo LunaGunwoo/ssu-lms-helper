@@ -1,3 +1,5 @@
+@import "../../src/ui/library-controls.css";
+
 body { margin: 0; width: 320px; color: #273540; background: #fff; font: 13px/1.5 system-ui, sans-serif; }
 main { padding: 16px; }
 h1 { margin: 0; font-size: 15px; }
@@ -18,14 +20,6 @@ h1 { margin: 0; font-size: 15px; }
 .library-seat-row .library-seat-info strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .library-auto-toggle { flex-shrink: 0; margin-inline-start: auto; white-space: nowrap; }
 .library-seat-actions { display: flex; flex-wrap: wrap; gap: 6px; }
-.library-seat-actions button, .library-auto-toggle, .library-connect {
-  min-height: 30px; padding: 4px 8px; border: 1px solid #aecbd1; border-radius: 5px;
-  color: #145568; background: #fff; font: inherit; cursor: pointer;
-}
-.library-seat-actions button:hover:enabled, .library-auto-toggle:hover:enabled, .library-connect:hover:enabled { background: #e5f2f4; }
-.library-seat-actions button:disabled, .library-auto-toggle:disabled, .library-connect:disabled { opacity: .6; cursor: wait; }
-.library-auto-toggle[data-active] { border-color: #145568; color: #fff; background: #145568; }
-.library-auto-toggle[data-active]:hover:enabled { background: #0d4757; }
 .lms-settings { border-top: 1px solid #dce4e6; margin-top: 15px; padding-top: 10px; }
 .lms-settings summary { cursor: pointer; }
 .lms-setting-options { margin-top: 10px; }

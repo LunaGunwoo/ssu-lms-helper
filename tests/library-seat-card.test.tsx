@@ -19,8 +19,8 @@ it('shows the connected controls and keeps remaining minutes stable across refre
       view = { status: 'loading' };
     } else if (action === 'refresh' && view.seat) {
       view = { ...view, seat: { ...view.seat, endsAt: Date.now() + refreshedMinutes * 60_000 } };
-    } else if (action === 'auto-on' || action === 'auto-off') {
-      view = { ...view, autoEnabled: action === 'auto-on' };
+    } else if (action === 'auto-on' || action === 'auto-reserve' || action === 'auto-off') {
+      view = { ...view, autoEnabled: action === 'auto-on', autoWaiting: action === 'auto-reserve' };
     }
     return view;
   });
@@ -29,7 +29,6 @@ it('shows the connected controls and keeps remaining minutes stable across refre
   const heading = () => container.querySelector('.library-seat-heading')!;
   const notes = () => Array.from(container.querySelectorAll('.library-seat-note'));
   const tick = () => act(async () => { await vi.advanceTimersByTimeAsync(3000); });
-  const guide = '도서관 탭을 닫으면 연장도 종료됩니다.';
   try {
     await act(async () => root.render(<LibrarySeatCard command={command} />));
     expect(container.querySelector('[aria-label="좌석 새로고침"]')).toBeNull();
@@ -52,6 +51,16 @@ it('shows the connected controls and keeps remaining minutes stable across refre
     expect(byText('좌석 자동연장 연결')).toBeUndefined();
     expect(heading().querySelector('[aria-label="좌석 새로고침"]')).not.toBeNull();
     expect(container.textContent).not.toContain('도서관 로그인이 필요합니다.');
+    view = { status: 'reserved', reservationName: '열람실 42', reservationKey: 'seat' };
+    await tick();
+    expect(container.textContent).toContain('열람실 42 · 예약됨');
+    expect(container.textContent).toContain('자동연장을 미리 예약할 수 있어요.');
+    expect(byText('자동연장 시작')).toBeUndefined();
+    await act(async () => byText('자동연장 예약')!.click());
+    expect(command).toHaveBeenLastCalledWith('auto-reserve', { key: 'seat' });
+    expect(container.textContent).toContain('좌석 이용이 확인되면 자동으로 시작돼요.');
+    await act(async () => byText('자동연장 예약 취소')!.click());
+    expect(byText('자동연장 예약')).toBeDefined();
     view = { status: 'seat', seat: {
       key: 'seat', name: '열람실 42', used: 0, limit: 2, renewable: false, canWait: true,
       endsAt: Date.now() + 261 * 60_000,
@@ -61,15 +70,12 @@ it('shows the connected controls and keeps remaining minutes stable across refre
     const start = byText('자동연장 시작')!;
     expect(start.previousElementSibling?.classList.contains('library-seat-info')).toBe(true);
     expect(start.hasAttribute('data-active')).toBe(false);
-    const row = container.querySelector('.library-seat-row')!;
-    expect(notes()).toEqual([row.nextElementSibling]);
-    expect(row.nextElementSibling?.textContent).toBe(guide);
+    expect(notes()).toHaveLength(0);
     await act(async () => start.click());
     const stop = byText('자동연장 중지')!;
     expect(stop).toBe(start);
     expect(stop.hasAttribute('data-active')).toBe(true);
-    expect(notes()).toEqual([row.nextElementSibling]);
-    expect(row.nextElementSibling?.textContent).toBe(guide);
+    expect(notes()).toHaveLength(0);
     expect(container.textContent).not.toContain('자동연장 대기 중');
     await act(async () => stop.click());
     expect(byText('자동연장 시작')?.hasAttribute('data-active')).toBe(false);
