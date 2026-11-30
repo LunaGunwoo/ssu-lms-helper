@@ -19,7 +19,7 @@ export type Seat = {
 
 export type LibraryPage =
   | { status: 'login'; loginPage: boolean }
-  | { status: 'loading' | 'busy' | 'empty' | 'unsupported' }
+  | { status: 'loading' | 'away' | 'busy' | 'empty' | 'unsupported' }
   | { status: 'seat'; seat: Seat }
   | { status: 'entry' };
 
@@ -27,7 +27,7 @@ export type LibrarySnapshot = LibraryPage & { documentId: string; account?: stri
 export type LibraryAction = 'status' | 'connect' | 'refresh' | 'renew' | 'auto-on' | 'auto-off';
 export type LibraryResult = 'renewed' | 'renewed-unverified' | 'entry' | 'unknown' | 'changed' | 'limit' | 'unavailable';
 export type LibraryView = {
-  status: LibraryPage['status'] | 'disconnected' | 'error';
+  status: LibraryPage['status'] | 'load-error' | 'disconnected' | 'error';
   seat?: Seat;
   autoEnabled?: boolean;
   pending?: 'checking';

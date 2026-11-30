@@ -13,6 +13,7 @@ export default defineContentScript({
     const path = () => location.pathname.replace(/\/$/, '');
     const account = () => libraryAccount(document.cookie);
     const root = () => document.querySelector('ik-seat-reservations');
+    let inspected = false;
     let confirming = false;
     let estimate: { key: string; endsAt: number | undefined } | undefined;
     let renewedAttempt: { id: string; account: string } | undefined;
@@ -22,8 +23,9 @@ export default defineContentScript({
     function readPage(owner: string | undefined): LibrarySnapshot {
       if (path() === '/login' || !owner)
         return { documentId, status: 'login', loginPage: path() === '/login' };
+      if (path() !== reservationsPath) return { documentId, account: owner, status: 'away' };
       const page = root();
-      if (path() !== reservationsPath || !page) return { documentId, account: owner, status: 'loading' };
+      if (!page) return { documentId, account: owner, status: 'loading' };
       if (document.getElementById('checkinGuideDialog'))
         return { documentId, account: owner, status: 'entry' };
       if (document.querySelector(dialogSelector))
@@ -96,7 +98,10 @@ export default defineContentScript({
       (message, sender, respond) => {
         if (sender.id !== browser.runtime.id || ctx.isInvalid || !message || typeof message !== 'object')
           return;
-        if (message.type === 'LIBRARY_INSPECT') respond(inspect());
+        if (message.type === 'LIBRARY_INSPECT') {
+          inspected = true;
+          respond(inspect());
+        }
         if (message.type === 'LIBRARY_CONFIRM') {
           void confirm(message.target).then(respond, () => respond('unknown'));
           return true;
@@ -106,13 +111,12 @@ export default defineContentScript({
     ctx.signal.addEventListener('abort', () => browser.runtime.onMessage.removeListener(receive), { once: true });
     let lastState = '';
     function notify() {
-      if (![reservationsPath, '/login'].includes(path())) return;
-      const page = inspect();
-      const seat = page.status === 'seat' ? page.seat : undefined;
-      const state = JSON.stringify([
+      const page = inspected || path() === reservationsPath || path() === '/login' ? inspect() : undefined;
+      const seat = page?.status === 'seat' ? page.seat : undefined;
+      const state = page ? JSON.stringify([
         page.status, page.account, page.renewedAttempt, seat?.key, seat?.used,
         seat?.renewable, seat?.remaining, seat?.endsAt,
-      ]);
+      ]) : 'away';
       if (state === lastState) return;
       lastState = state;
       void browser.runtime.sendMessage({ type: 'LIBRARY_PAGE' }).catch(() => {

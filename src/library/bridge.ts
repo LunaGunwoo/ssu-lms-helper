@@ -22,6 +22,8 @@ type Link = {
   account?: string;
   status: LibraryView['status'];
   loginPage?: boolean;
+  loginReturnAttempted?: boolean;
+  previousDocument?: string;
   seat?: Seat;
   lastRead?: number;
   checkedAt?: number;
@@ -107,12 +109,22 @@ export function installLibraryBridge() {
     )));
   }
 
-  function observe(link: Link, page: LibrarySnapshot | undefined) {
+  function startLoading(link: Link, previousDocument?: string) {
     delete link.seat;
     delete link.loginPage;
+    delete link.lastRead;
+    if (previousDocument) link.previousDocument = previousDocument;
+    link.status = 'loading';
+  }
+
+  async function observe(link: Link, page: LibrarySnapshot) {
+    const returningFromLogin = link.status === 'login' && link.loginPage && !link.loginReturnAttempted;
+    delete link.seat;
+    delete link.loginPage;
+    delete link.previousDocument;
     link.lastRead = Date.now();
-    link.status = page?.status ?? 'loading';
-    if (page?.status === 'login' || (link.account && page?.account && page.account !== link.account)) {
+    link.status = page.status;
+    if (page.status === 'login' || (link.account && page.account && page.account !== link.account)) {
       if (link.job) finish(link, link.job.acknowledged ? 'renewed-unverified' : 'unknown');
       else if (link.auto) finish(link, 'changed');
       if (page.status !== 'login') {
@@ -126,8 +138,20 @@ export function installLibraryBridge() {
       delete link.uncertainRound;
       return;
     }
-    if (!page?.account) return;
+    if (!page.account) return;
     link.account = page.account;
+    if (page.status === 'away') {
+      if (link.job) finish(link, link.job.acknowledged ? 'renewed-unverified' : 'unknown');
+      else delete link.auto;
+      if (returningFromLogin) {
+        link.loginReturnAttempted = true;
+        const tab = await browser.tabs.update(link.tabId, { url: reservationsUrl }).catch(() => undefined);
+        if (tab) startLoading(link, page.documentId);
+        else link.status = 'load-error';
+      }
+      return;
+    }
+    if (page.status !== 'loading') delete link.loginReturnAttempted;
     if (page.status === 'seat') link.seat = page.seat;
     const { job, seat, auto, uncertainRound } = link;
     if (seat && uncertainRound &&
@@ -159,11 +183,11 @@ export function installLibraryBridge() {
     }
   }
 
-  async function query(tabId: number, fresh: boolean) {
-    const page = await ready(tabId);
+  async function query(tabId: number, fresh: boolean, previousDocument?: string) {
+    const page = await ready(tabId, previousDocument);
     // Keep the login form or an open dialog in place while the user acts.
-    if (!fresh || !page || page.status === 'entry' || page.status === 'login' ||
-        page.status === 'busy' || page.status === 'loading')
+    if (!fresh || previousDocument || !page || page.status === 'entry' || page.status === 'login' ||
+        page.status === 'busy' || page.status === 'loading' || page.status === 'away')
       return page;
     await browser.tabs.reload(tabId);
     return ready(tabId, page.documentId);
@@ -190,7 +214,7 @@ export function installLibraryBridge() {
       return;
     }
     const result = await inspect(link.tabId);
-    if (result) observe(link, result);
+    if (result) await observe(link, result);
   }
 
   async function check(
@@ -199,12 +223,12 @@ export function installLibraryBridge() {
     const attempt = link.job;
     if (attempt) {
       const snapshot = await inspect(link.tabId);
-      if (snapshot) observe(link, snapshot);
+      if (snapshot) await observe(link, snapshot);
       // Preserve time for the official notice before reloading this document.
       if (link.job && action && Date.now() >= attempt.expires - verificationTime + 15_000) {
         link.checkedAt = Date.now();
         const page = await query(link.tabId, true);
-        if (page) observe(link, page);
+        if (page) await observe(link, page);
       }
       if (link.job && Date.now() >= attempt.expires) {
         finish(link, attempt.acknowledged ? 'renewed-unverified' : 'unknown');
@@ -213,8 +237,16 @@ export function installLibraryBridge() {
       return;
     }
     if (action) link.checkedAt = Date.now();
-    const page = await query(link.tabId, !!action);
-    observe(link, page);
+    const page = await query(link.tabId, !!action, link.previousDocument);
+    if (!page || page.status === 'loading') {
+      startLoading(link);
+      link.lastRead = Date.now();
+      link.status = 'load-error';
+      delete link.auto;
+      await save();
+      return;
+    }
+    await observe(link, page);
     const seat = link.seat;
     const selected = seat && seat.key === key && seat.used === used;
     if (action === 'auto-on' && selected && seat.canWait && !blocked(scope, link)) {
@@ -260,8 +292,8 @@ export function installLibraryBridge() {
         const link = state[sender.tab?.incognito ? 'private' : 'regular']?.link;
         if (link?.tabId !== tabId) return;
         const page = await inspect(tabId);
-        if (!page) return;
-        observe(link, page);
+        if (!page || page.status === 'loading' || page.documentId === link.previousDocument) return;
+        await observe(link, page);
         await save();
       }).catch(() => {});
       respond(true);
@@ -288,15 +320,26 @@ export function installLibraryBridge() {
         if (action === 'connect') {
           const existing = scope.link;
           if (existing) {
+            const page = await inspect(existing.tabId);
+            const url = page?.status === 'login' && !page.loginPage ? libraryLoginUrl
+              : !page || page.status === 'away' || (page.status === 'loading' && existing.status === 'load-error')
+                ? reservationsUrl : undefined;
             const tab = await browser.tabs.update(existing.tabId, {
               active: true,
-              ...(existing.status === 'login' && !existing.loginPage ? { url: libraryLoginUrl } : {}),
+              ...(url ? { url } : {}),
             }).catch(() => undefined);
             if (tab) {
               await browser.windows.update(tab.windowId, { focused: true });
-              if (existing.status === 'disconnected') {
-                delete existing.result;
-                await check(scope, existing);
+              if (url) {
+                if (existing.job) finish(existing, existing.job.acknowledged ? 'renewed-unverified' : 'unknown');
+                else delete existing.auto;
+                delete existing.loginReturnAttempted;
+                startLoading(existing, page?.documentId);
+                await save();
+              } else if (page && page.status !== 'loading') {
+                if (existing.status === 'disconnected') delete existing.result;
+                await observe(existing, page);
+                await save();
               }
               return view(scope);
             }

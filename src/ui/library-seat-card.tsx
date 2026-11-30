@@ -7,6 +7,8 @@ export type LibraryCommand = (action: LibraryAction, seat?: Seat) => Promise<Lib
 const messages: Partial<Record<LibraryView['status'], string>> = {
   login: '도서관 로그인이 필요합니다.',
   loading: '예약현황을 불러오는 중입니다.',
+  away: '도서관 예약현황을 열어 주세요.',
+  'load-error': '예약현황을 불러오지 못했습니다.',
   busy: '도서관 화면에서 진행 중인 작업을 확인하세요.',
   empty: '이용 중인 좌석이 없습니다.',
   unsupported: '연장할 좌석을 확인할 수 없습니다. 예약현황을 확인하세요.',
@@ -67,12 +69,13 @@ export function LibrarySeatCard({ command }: { command: LibraryCommand }) {
   }, [command]);
 
   const { seat, status, pending, result, blocked, autoEnabled } = view;
+  const needsReservations = status === 'away' || status === 'load-error';
   const needsConnection = status === 'disconnected' || status === 'error' ||
-    status === 'loading' || status === 'login';
+    status === 'loading' || status === 'login' || needsReservations;
   const needsTab = status === 'entry' || status === 'busy';
   const canStart = seat?.canWait && !blocked && !pending;
   const canRenew = !autoEnabled && canStart && seat?.renewable;
-  const notice = status === 'entry' || status === 'login' ? messages[status]
+  const notice = status === 'entry' || status === 'login' || needsReservations ? messages[status]
     : pending === 'checking' ? '도서관 연장 상태 확인 중'
       : result && status !== 'loading' ? results[result] : messages[status];
 

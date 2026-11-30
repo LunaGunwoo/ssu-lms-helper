@@ -1,5 +1,5 @@
 import { beforeEach, expect, it, vi } from 'vitest';
-import type { LibraryAction, LibrarySnapshot, LibraryView, Seat } from '../src/library/seat-renewal';
+import { reservationsUrl, type LibraryAction, type LibrarySnapshot, type LibraryView, type Seat } from '../src/library/seat-renewal';
 
 const mock = vi.hoisted(() => ({
   onMessage: vi.fn(), onAlarm: vi.fn(), onRemoved: vi.fn(), contexts: vi.fn(),
@@ -79,6 +79,12 @@ beforeEach(() => {
 async function connect() {
   await request('connect');
   return request('status');
+}
+
+function pageChanged(tabId = 100, url = reservationsUrl) {
+  mock.onMessage.mock.lastCall![0]({ type: 'LIBRARY_PAGE' }, {
+    id: 'extension', url, frameId: 0, tab: { id: tabId },
+  }, () => {});
 }
 
 it('restores Auto Renew across worker restart and renews once per eligible round', async () => {
@@ -198,14 +204,81 @@ it('refreshes the linked tab and waits for its next document before reading the 
 it('accepts the sign-in update from the linked tab without a second connection', async () => {
   page = { documentId: 'login', status: 'login', loginPage: true };
   expect(await connect()).toMatchObject({ status: 'login' });
-  const receive = mock.onMessage.mock.lastCall![0];
-  const sender = { id: 'extension', url: 'https://oasis.ssu.ac.kr/mylibrary/seat/reservations', frameId: 0 };
   show();
-  receive({ type: 'LIBRARY_PAGE' }, { ...sender, tab: { id: 101 } }, () => {});
+  pageChanged(101);
   expect(await request('status')).toMatchObject({ status: 'login' });
-  receive({ type: 'LIBRARY_PAGE' }, { ...sender, tab: { id: 100 } }, () => {});
+  pageChanged();
   expect(await request('status')).toMatchObject({ status: 'seat', seat });
   expect(mock.create).toHaveBeenCalledOnce();
+});
+
+it('returns the linked tab from the library home after login and reads the new document', async () => {
+  page = { documentId: 'login', status: 'login', loginPage: true };
+  expect(await connect()).toMatchObject({ status: 'login' });
+  page = { documentId: 'home', account: 'patron-one', status: 'away' };
+  mock.activate.mockImplementationOnce(async () => {
+    mock.send.mockResolvedValueOnce(page);
+    show();
+    return { id: 100, windowId: 9 };
+  });
+  pageChanged(100, 'https://oasis.ssu.ac.kr/');
+  expect(await request('status')).toMatchObject({ status: 'seat', seat, autoEnabled: false });
+  expect(mock.activate).toHaveBeenCalledExactlyOnceWith(100, { url: reservationsUrl });
+  expect(mock.create).toHaveBeenCalledOnce();
+});
+
+it('offers reconnect if the site sends the tab back to login and home again', async () => {
+  page = { documentId: 'login', status: 'login', loginPage: true };
+  await connect();
+  page = { documentId: 'home', account: 'patron-one', status: 'away' };
+  mock.activate.mockImplementationOnce(async () => {
+    page = { documentId: 'redirected-login', status: 'login', loginPage: true };
+    return { id: 100, windowId: 9 };
+  });
+  pageChanged();
+  expect(await request('status')).toMatchObject({ status: 'login' });
+  page = { documentId: 'redirected-home', account: 'patron-one', status: 'away' };
+  pageChanged();
+  expect(await request('status')).toMatchObject({ status: 'away' });
+  expect(mock.activate).toHaveBeenCalledOnce();
+});
+
+it('stops auto renewal after leaving reservations and reconnects on the same tab', async () => {
+  await connect();
+  await request('auto-on', seat);
+  page = { documentId: 'home', account: 'patron-one', status: 'away' };
+  pageChanged(100, 'https://oasis.ssu.ac.kr/');
+  expect(await request('status')).toMatchObject({ status: 'away', autoEnabled: false });
+  expect(mock.activate).not.toHaveBeenCalled();
+  mock.activate.mockImplementationOnce(async () => {
+    show({ renewable: true });
+    return { id: 100, windowId: 9 };
+  });
+  expect(await request('connect')).toMatchObject({ status: 'loading', autoEnabled: false });
+  expect(mock.activate).toHaveBeenCalledExactlyOnceWith(100, { active: true, url: reservationsUrl });
+  expect(await request('status')).toMatchObject({ status: 'seat', autoEnabled: false });
+  await alarm();
+  expect(mock.confirm).not.toHaveBeenCalled();
+  expect(mock.create).toHaveBeenCalledOnce();
+});
+
+it('offers a same-tab retry after the reservations page exceeds the load deadline', async () => {
+  page = { documentId: 'stalled', account: 'patron-one', status: 'loading' };
+  await request('connect');
+  mock.send.mockImplementationOnce(async () => {
+    now += 7000;
+    return page;
+  });
+  expect(await request('status')).toMatchObject({ status: 'load-error', autoEnabled: false });
+  pageChanged();
+  expect(await request('status')).toMatchObject({ status: 'load-error' });
+  mock.activate.mockImplementationOnce(async () => {
+    show();
+    return { id: 100, windowId: 9 };
+  });
+  expect(await request('connect')).toMatchObject({ status: 'loading' });
+  expect(await request('status')).toMatchObject({ status: 'seat', seat });
+  expect(mock.activate).toHaveBeenCalledExactlyOnceWith(100, { active: true, url: reservationsUrl });
 });
 
 it.each(['login', 'entry'] as const)('keeps the official %s screen in place on refresh', async status => {
