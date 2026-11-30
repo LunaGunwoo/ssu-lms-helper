@@ -547,11 +547,6 @@ function PersonalMemo({ details, fileDetails, isFileMemo, noteId, actions, state
     ((state?.uncertain || state?.source === "checklist") && state.message) ||
     (error ? "체크를 저장하지 못했습니다. 다시 시도해 주세요." : "");
   return <div className="task-detail-memo">
-    {save && message && <p className="task-detail-memo-status" role="status">
-      {message}
-      {state?.uncertain && <button type="button" disabled={state.saving}
-        onClick={() => void actions.recheck(noteId)}>저장 결과 다시 확인</button>}
-    </p>}
     <div className="task-detail-body">
       <MemoMarkdown body={pending ?? body} tasksDisabled={disabled} onTaskChange={save ? async (offset, checked) => {
         if (guard.current || disabled) return;
@@ -565,6 +560,11 @@ function PersonalMemo({ details, fileDetails, isFileMemo, noteId, actions, state
         finally { guard.current = false; setPending(undefined); }
       } : undefined} />
     </div>
+    {save && <div className="task-detail-memo-footer">
+      <span className="task-detail-memo-status" role="status">{message}</span>
+      {message && state?.uncertain && <button type="button" disabled={state.saving}
+        onClick={() => void actions.recheck(noteId)}>저장 결과 다시 확인</button>}
+    </div>}
   </div>;
 }
 

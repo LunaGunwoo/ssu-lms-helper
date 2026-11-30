@@ -3,7 +3,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { TodoPanel } from "../src/ui/panel";
-import type { EditActions, EditableNote } from "../src/lms/planner-edit";
+import type { EditActions, EditableNote, EditResult } from "../src/lms/planner-edit";
 import { LmsRequestError } from "../src/lms/client";
 import {
   emptySection,
@@ -438,6 +438,71 @@ it("opens an untagged personal memo through the Markdown renderer without anothe
   await click(dialog.querySelector('[aria-label="상세 닫기"]')!);
   expect(container.querySelector('[role="dialog"]')).toBeNull();
 });
+
+it("keeps checklist saving and recovery feedback in the memo footer", async () => {
+  const details = "- [ ] Checklist item";
+  const savedDetails = "- [x] Checklist item";
+  const saveResult = Promise.withResolvers<EditResult>();
+  const uncertainResult = Promise.withResolvers<EditResult>();
+  const savedNote: EditableNote = {
+    id: "1", userId: "42", title: note.title, details: savedDetails,
+    due: note.due, courseId: null, workflowState: "active", courseLocked: false,
+  };
+  const saveMemoTask = vi.fn<NonNullable<EditActions["saveMemoTask"]>>()
+    .mockReturnValueOnce(saveResult.promise)
+    .mockResolvedValueOnce({ status: "failed" })
+    .mockReturnValueOnce(uncertainResult.promise);
+  const recheck = vi.fn<EditActions["recheck"]>().mockResolvedValue({ status: "saved", note: savedNote });
+  const actions: EditActions = { read: vi.fn(), save: vi.fn(), clearFeedback: vi.fn(), saveMemoTask, recheck };
+  const render = (body: string, edits: NonNullable<PanelState["edits"]> = {}) => root.render(
+    <TodoPanel state={{ ...state, planner: { status: "confirmed", rows: [{ ...note, details: body }] }, edits }}
+      refresh={() => {}} editActions={actions} />,
+  );
+  await act(async () => render(details));
+  await click(trigger(note.title));
+
+  const memo = container.querySelector(".task-detail-memo")!;
+  const body = memo.querySelector(".task-detail-body")!;
+  const footer = memo.querySelector(".task-detail-memo-footer")!;
+  const status = footer.querySelector('[role="status"]')!;
+  const checkbox = () => body.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+  expect(body.nextElementSibling).toBe(footer);
+  expect(status.textContent).toBe("");
+  await click(checkbox());
+  expect(saveMemoTask).toHaveBeenLastCalledWith("1", details, 3, true, undefined);
+  expect(checkbox().checked).toBe(true);
+  expect(checkbox().disabled).toBe(true);
+  expect(status.textContent).toBe("체크리스트 저장 중");
+
+  await act(async () => {
+    render(savedDetails);
+    saveResult.resolve({ status: "saved", note: savedNote });
+  });
+  expect(status.textContent).toBe("");
+  expect(checkbox().disabled).toBe(false);
+  await click(checkbox());
+  expect(saveMemoTask).toHaveBeenLastCalledWith("1", savedDetails, 3, false, undefined);
+  expect(checkbox().checked).toBe(true);
+  expect(status.textContent).toContain("체크를 저장하지 못했습니다");
+
+  await click(checkbox());
+  await act(async () => {
+    render(savedDetails, { "1": { saving: false, uncertain: true, message: "수정 결과 확인 필요", source: "checklist" } });
+    uncertainResult.resolve({ status: "uncertain" });
+  });
+  expect(status.textContent).toBe("수정 결과 확인 필요");
+  expect(checkbox().disabled).toBe(true);
+  const button = footer.querySelector("button")!;
+  expect(button.textContent).toBe("저장 결과 다시 확인");
+  await click(button);
+  expect(recheck).toHaveBeenCalledExactlyOnceWith("1");
+  await act(async () => render(savedDetails));
+  expect(memo.lastElementChild).toBe(footer);
+  expect(status.textContent).toBe("");
+  expect(footer.querySelector("button")).toBeNull();
+  expect(checkbox().disabled).toBe(false);
+});
+
 it("keeps assignment loading, failure, retry and structured content distinct, with original links inside", async () => {
   let finish!: (detail: TaskDetail) => void;
   const loadDetail = vi

@@ -282,10 +282,19 @@
   min-width: 0;
   gap: 6px;
 }
-.task-detail-memo-status {
-  flex-shrink: 0;
-  margin: 0;
+.task-detail-memo-footer {
+  display: none;
+  flex: none;
+  block-size: 3lh;
+  overflow: auto;
   overflow-wrap: anywhere;
+}
+.task-detail-memo:has(> .task-detail-body input[type="checkbox"]) > .task-detail-memo-footer,
+.task-detail-memo-footer:has(> .task-detail-memo-status:not(:empty)) {
+  display: block;
+}
+.task-detail-memo-footer > button {
+  margin-inline-start: 4px;
 }
 .task-detail-body {
   align-self: stretch;
