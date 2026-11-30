@@ -9,8 +9,10 @@ import { openMemoFile } from '../src/messaging/open-memo-file';
 import { ReadBroker } from '../src/lms/read-broker';
 import { academicDescriptor } from '../src/lms/shared-read';
 import { z } from 'zod';
+import { installLibraryBridge } from '../src/library/bridge';
 
 export default defineBackground(() => {
+  installLibraryBridge();
   let saving = Promise.resolve();
   const broker = new ReadBroker(entries => { saving = saving.catch(()=>{}).then(async()=>{await browser.storage.session.set({academicCache: entries});}); return saving; });
   const restored = browser.storage.session.get('academicCache').then(value => { if (Array.isArray(value.academicCache)) broker.restore(value.academicCache); }).catch(() => {});
@@ -55,6 +57,8 @@ export default defineBackground(() => {
   const personal = new PersonalWorker();
   const peers = new Map<string, { tab: number; frame: number; user: unknown }>();
   browser.runtime.onMessage.addListener((message: unknown, sender, sendResponse) => {
+    if (typeof message === 'object' && message && 'type' in message &&
+        (message.type === 'LIBRARY_CARD' || message.type === 'LIBRARY_PAGE')) return;
     if (typeof message === 'object' && message && 'type' in message && message.type === 'OPEN_MEMO_FILE') {
       void openMemoFile('href' in message ? message.href : undefined, sender).then(sendResponse);
       return true;

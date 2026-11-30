@@ -1,6 +1,35 @@
-body { margin: 0; width: 280px; color: #273540; background: #fff; font: 13px/1.5 system-ui, sans-serif; }
+body { margin: 0; width: 320px; color: #273540; background: #fff; font: 13px/1.5 system-ui, sans-serif; }
 main { padding: 16px; }
-h1 { margin: 0 0 14px; font-size: 15px; }
+h1 { margin: 0; font-size: 15px; }
+.library-seat-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 32px; margin-bottom: 10px; }
+.library-connect { flex-shrink: 0; white-space: nowrap; }
+.library-seat-note { margin: 0 0 8px; }
+.library-refresh {
+  display: grid; place-items: center; width: 32px; height: 32px; border: 1px solid #aecbd1;
+  border-radius: 5px; background: #fff; color: #145568; cursor: pointer;
+}
+.library-refresh:hover:enabled { background: #e5f2f4; }
+.library-refresh:disabled { opacity: .6; cursor: wait; }
+.library-seat-info { display: block; margin-bottom: 8px; color: #46576a; overflow-wrap: anywhere; }
+.library-seat-info strong { display: block; margin-bottom: 3px; color: #273540; }
+.library-seat-meta { display: flex; flex-wrap: wrap; gap: 4px 14px; font-variant-numeric: tabular-nums; }
+.library-seat-row { display: flex; align-items: center; gap: 12px; margin-bottom: 8px; }
+.library-seat-row .library-seat-info { min-width: 0; margin: 0; }
+.library-seat-row .library-seat-info strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.library-auto-toggle { flex-shrink: 0; margin-inline-start: auto; white-space: nowrap; }
+.library-seat-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.library-seat-actions button, .library-auto-toggle, .library-connect {
+  min-height: 30px; padding: 4px 8px; border: 1px solid #aecbd1; border-radius: 5px;
+  color: #145568; background: #fff; font: inherit; cursor: pointer;
+}
+.library-seat-actions button:hover:enabled, .library-auto-toggle:hover:enabled, .library-connect:hover:enabled { background: #e5f2f4; }
+.library-seat-actions button:disabled, .library-auto-toggle:disabled, .library-connect:disabled { opacity: .6; cursor: wait; }
+.library-auto-toggle[data-active] { border-color: #145568; color: #fff; background: #145568; }
+.library-auto-toggle[data-active]:hover:enabled { background: #0d4757; }
+.lms-settings { border-top: 1px solid #dce4e6; margin-top: 15px; padding-top: 10px; }
+.lms-settings summary { cursor: pointer; }
+.lms-setting-options { margin-top: 10px; }
+:focus-visible { outline: 2px solid #1688a2; outline-offset: 2px; }
 .debug-option { display: flex; align-items: center; justify-content: space-between; gap: 16px; cursor: pointer; }
 .course-title-option { margin-top: 12px; }
 .course-title-option select { font: inherit; color: inherit; }

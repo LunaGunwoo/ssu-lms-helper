@@ -26,7 +26,7 @@ export default defineConfig({
       },
     },
     minimum_chrome_version: '120',
-    permissions: ['storage'],
+    permissions: ['storage', 'alarms'],
     host_permissions: ['https://canvas.ssu.ac.kr/*'],
     optional_host_permissions: ['file:///*'],
     web_accessible_resources: [{ resources: ['memo-mermaid.js'], matches: ['https://canvas.ssu.ac.kr/*'] }],

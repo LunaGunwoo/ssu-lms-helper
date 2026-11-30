@@ -69,11 +69,10 @@ export function DebugPopup() {
       if (!lifecycle.current?.signal.aborted) setSaving(false);
     }
   };
-  return <main>
-    <h1>SSU LMS Helper</h1>
+  return <div className="lms-setting-options">
     <label className="debug-option"><span>디버그 모드</span><input type="checkbox" role="switch" checked={enabled} disabled={!ready || saving} onChange={event => void toggle(event.target.checked)} /></label>
     <p>상세 로그와 표는 LMS에서 새로고침 후 확인하세요.</p>
     {error && <p role="alert">{error}</p>}
     <CourseTitleOption />
-  </main>;
+  </div>;
 }
