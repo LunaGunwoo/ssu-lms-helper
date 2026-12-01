@@ -110,6 +110,11 @@ it('disables the popup until loaded, saves once and reflects the stored setting 
   const debugRead = new Promise(resolve => { releaseRead = resolve; });
   storage.get.mockImplementation(key => key === 'debugEnabled' ? debugRead : Promise.resolve({}));
   const ui = await mount();
+  expect(ui.host.lastElementChild?.lastElementChild).toBe(ui.checkbox().closest('label'));
+  expect(ui.checkbox().type).toBe('checkbox');
+  expect(ui.checkbox().getAttribute('role')).toBeNull();
+  expect(ui.checkbox().labels?.[0]?.textContent).toBe('디버그 모드');
+  expect(ui.host.querySelector('p')).toBeNull();
   expect(ui.checkbox().disabled).toBe(true);
   await act(async () => releaseRead({ debugEnabled: true }));
   expect(ui.checkbox().checked).toBe(true);
@@ -127,7 +132,7 @@ it('disables the popup until loaded, saves once and reflects the stored setting 
   await act(async () => reopened.root.unmount());
 });
 
-it('shows a read failure and does not offer a switch with an unknown saved value', async () => {
+it('shows a read failure and disables the checkbox when the saved value is unknown', async () => {
   storage.get.mockRejectedValue(new Error('failed'));
   const ui = await mount();
   expect(ui.checkbox().disabled).toBe(true);

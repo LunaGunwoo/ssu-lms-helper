@@ -25,7 +25,7 @@ h1 { margin: 0; font-size: 15px; }
 .lms-setting-options { margin-top: 10px; }
 :focus-visible { outline: 2px solid #1688a2; outline-offset: 2px; }
 .debug-option { display: flex; align-items: center; justify-content: space-between; gap: 16px; cursor: pointer; }
-.course-title-option { margin-top: 12px; }
+.debug-checkbox { justify-content: flex-start; gap: 8px; margin-top: 12px; }
 .course-title-option select { font: inherit; color: inherit; }
 input { margin: 0; width: 17px; height: 17px; accent-color: #1688a2; cursor: pointer; }
 input:disabled { cursor: wait; }
