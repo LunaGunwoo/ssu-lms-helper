@@ -1,0 +1,60 @@
+:host { display: block; margin: 0 0 16px; color-scheme: light; }
+* { box-sizing: border-box; }
+.todo-panel { font: 13px/1.4 'Noto Sans', 'Noto Sans KR', LatoWeb, Lato, Helvetica, Arial, sans-serif; color: #18213b; background: #fff; border: 1px solid #e5e6f0; border-radius: 10px; padding: 12px 16px; }
+.todo-panel > header { display: flex; align-items: flex-end; gap: 8px; margin-bottom: 6px; }
+.todo-panel > header h2 { flex-shrink: 0; margin: 0; font-size: 18px; letter-spacing: -.4px; }
+button, a { font: inherit; }
+button.refresh { display: grid; flex-shrink: 0; place-items: center; width: 32px; height: 32px; padding: 5px; border: 0; background: transparent; color: #69728a; cursor: pointer; }
+button.refresh:hover { color: #6251cf; }
+.refresh svg { width: 20px; height: 20px; }
+.spinning { animation: refresh-spin .85s linear infinite; }
+@keyframes refresh-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .spinning { animation: none; } }
+button:disabled { opacity: .6; cursor: wait; }
+:focus-visible { outline: 2px solid #1d84c6; outline-offset: 2px; }
+.summary { display: flex; flex: 1; flex-wrap: wrap; gap: 4px 10px; color: #606981; font-size: 11px; }
+.summary span { white-space: nowrap; }
+.tabs { display: flex; gap: 12px; margin: 4px 0 8px; }
+.tabs button { border: 0; border-bottom: 2px solid transparent; background: none; padding: 3px 0; color: #68738c; cursor: pointer; }
+.tabs button[aria-selected="true"] { color: #18213b; border-color: #077b95; }
+.save-state { display: inline-flex; color: #68738c; }
+.save-state .lucide-cloud-check { color: #15803d; }
+.save-state .lucide-cloud-upload { color: #a16207; }
+.task-main { display: flex; align-items: center; gap: 6px; }
+.task-main input { flex-shrink: 0; margin: 0; accent-color: #077b95; }
+.task-main .task-link { flex: 1; }
+.notice { background: #fff8e8; color: #77531d; border-radius: 6px; padding: 8px; margin: 6px 0; }
+.task-list-frame { position: relative; }
+.task-list-frame::before, .task-list-frame::after { position: absolute; z-index: 2; right: 16px; left: 0; height: 24px; pointer-events: none; }
+.task-list-frame[data-fade-top="true"]::before { content: ''; top: var(--task-header-height, 0px); background: linear-gradient(to bottom, #fff, transparent); }
+.task-list-frame[data-fade-bottom="true"]::after { content: ''; bottom: 0; background: linear-gradient(to bottom, transparent, #fff); }
+.task-list { max-height: 360px; overflow: auto; scrollbar-gutter: stable; }
+.task-list table { width: 100%; border-collapse: separate; border-spacing: 0; table-layout: fixed; }
+.task-list th { position: sticky; top: 0; z-index: 1; background: #f3f4f9; color: #4a506b; text-align: left; font-size: 11px; }
+.task-list th, .task-list td { padding: 6px 8px; border-bottom: 1px solid #e9ebf3; vertical-align: middle; }
+.task-list th:last-child { width: 108px; }
+.task-list td:last-child { white-space: nowrap; font-size: 12px; }
+.task-link { display: flex; align-items: center; gap: 8px; color: inherit; text-decoration: none; min-width: 0; }
+.task-link:hover strong { color: #5841ba; text-decoration: underline; text-underline-offset: 3px; }
+.task-trigger { border: 0; padding: 0; background: none; text-align: left; cursor: pointer; }
+.icon-note-light { display: inline-block; flex: 0 0 16px; width: 16px; height: 16px; background: center / contain no-repeat url('https://canvas.ssu.ac.kr/fonts/icons/note-light.svg'); }
+.task-text { display: flex; align-items: baseline; gap: 8px; min-width: 0; flex: 1; }
+.course { flex: 0 1 auto; max-width: 40%; font-size: 11px; color: #68738c; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.task-text strong { flex: 1; min-width: 0; font-size: 13px; font-weight: 600; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.task-list small { display: block; padding-left: 24px; font-size: 11px; color: #8a5915; }
+/* Same SVG assets used by the LMS .xnhti-icon rules; scaled for a dense row. */
+.xnhti-icon { display: inline-block; flex: 0 0 16px; width: 16px; height: 16px; background: center / contain no-repeat; }
+.xnhti-icon.video { background-image: url('https://canvas.ssu.ac.kr/learningx/images/dashboard-video.svg'); }
+.xnhti-icon.assignment { background-image: url('https://canvas.ssu.ac.kr/learningx/images/dashboard-assignment.svg'); }
+.expired, .soon { color: #b42a43; }
+.urgent { color: #b42a43; font-weight: bold; }
+.empty { text-align: center; padding: 14px 0; margin: 0; color: #68738c; }
+@media (max-width: 600px) {
+  .todo-panel { padding: 10px; }
+  .todo-panel > header h2 { font-size: 17px; }
+  .task-list th, .task-list td { padding: 6px; }
+  .task-list th:last-child { width: 92px; }
+  .task-text { display: block; }
+  .course { display: block; max-width: none; font-size: 10px; }
+  .task-text strong { display: block; font-size: 12px; }
+}
