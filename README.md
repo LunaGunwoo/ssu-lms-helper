@@ -1,4 +1,4 @@
-# 숭실대 LMS Helper
+# ✅ 숭실대 LMS Helper
 
 [숭실대학교 LMS](https://lms.ssu.ac.kr/)의 학습 일정과 개인 할 일을 한곳에서 관리하는 Chrome 확장 프로그램입니다.
 
@@ -10,10 +10,15 @@
 - 개인 할 일 추가, 수정, 삭제, 복원 및 완료 상태 동기화
 - 중앙도서관 좌석 확인 및 자동연장
   1. 확장 아이콘에서 **좌석 자동연장 연결**을 누르세요. 필요하면 도서관 탭에서 로그인하세요.
-  2. 팝업에서 **자동연장 시작**을 누르세요. 도서관 탭을 닫으면 연장도 종료됩니다.
+  2. 열린 도서관 탭 상단에서 **자동연장 시작**을 누르세요. 도서관 탭을 닫으면 연장도 종료됩니다.
+
+## ⬇️ 설치
+
+1. Chrome에서 [Chrome 웹 스토어의 SSU LMS Helper](https://chromewebstore.google.com/detail/ssu-lms-helper/abiacfhbijocaenkgkikahodmhbmcefd)를 열고 **Chrome에 추가**를 누르세요.
+2. 설치 후 [숭실대학교 LMS](https://lms.ssu.ac.kr/)에 로그인하고 대시보드를 열면 할 일 목록을 확인할 수 있습니다.
 
 ## 📄 라이선스
 
-이 프로젝트는 [MIT 라이선스](https://github.com/LunaGunwoo/ssu-lms-helper/blob/main/LICENSE)를 따릅니다.
+이 프로젝트는 [MIT 라이선스](./LICENSE)를 따릅니다.
 
 [개인정보처리방침](./PRIVACY.md)
