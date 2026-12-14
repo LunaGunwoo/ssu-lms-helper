@@ -104,6 +104,7 @@ export async function requestSourceJson(
   method: "GET" | "PUT",
   signal: AbortSignal,
   data?: unknown,
+  wholeEntry = false,
 ): Promise<unknown> {
   if (
     (key !== null && !/^[A-Za-z0-9_-]{1,2000}$/.test(key)) ||
@@ -111,7 +112,7 @@ export async function requestSourceJson(
   )
     throw new LmsRequestError("INVALID_RESPONSE");
   return requestCustomJson(
-    `/api/v1/users/self/custom_data/ssu_lms_todo/v1/source${key === null ? "" : "/" + key + "/state"}?ns=app.ssu-lms-todo`,
+    `/api/v1/users/self/custom_data/ssu_lms_todo/v1/source${key === null ? "" : "/" + key + (wholeEntry ? "" : "/state")}?ns=app.ssu-lms-todo`,
     method,
     signal,
     data,

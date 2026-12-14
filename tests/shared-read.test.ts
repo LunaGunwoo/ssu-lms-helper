@@ -60,6 +60,16 @@ it('refreshes only the due course at unlock and reuses the other course results'
   expect(fetch).toHaveBeenCalledTimes(14);
   expect(String(vi.mocked(fetch).mock.calls.at(-1)![0])).toContain('/courses/3/assignments?');
 });
+it('refreshes only the opening video course even with a warm module cache',async()=>{
+  metadataFetch();
+  const descriptors = ['1','2'].map(course => ({ kind: 'modules' as const, course }));
+  const signal = new AbortController().signal;
+  await createAcademicReader(user).read(descriptors,signal);
+  const unlocking = createAcademicReader(user,{kind:'unlock',demand:'video'},new Set(),false,new Set(['2']));
+  await unlocking.read(descriptors,signal);
+  expect(fetch).toHaveBeenCalledTimes(3);
+  expect(String(vi.mocked(fetch).mock.calls.at(-1)![0])).toContain('/courses/2/modules?');
+});
 it('can reconnect after two separate idle disconnections',async()=>{
   const client=createAcademicReader(user);
   await client.read([{kind:'assignments',course:'1'}],new AbortController().signal);

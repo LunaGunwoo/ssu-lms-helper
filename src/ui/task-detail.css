@@ -62,20 +62,17 @@
   border-top: 1px solid #eee;
   background: white;
 }
-.task-detail-footer:has(> .task-file-footer) {
-  flex-wrap: wrap;
-  padding-block: 0;
-  align-items: center;
-}
-.task-file-footer {
+.storage-usage-bar {
   display: flex;
-  flex: 1;
+  flex-shrink: 0;
+  padding-inline: 10px;
+  border-top: 1px solid #eee;
   flex-wrap: wrap;
   align-items: center;
   gap: 0 4px;
   min-width: 0;
 }
-.task-file-manage {
+.storage-usage-manage {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -84,44 +81,44 @@
   height: 24px;
   border-radius: 4px;
 }
-.task-file-manage:hover,
-.task-file-manage:focus-visible {
+.storage-usage-manage:hover,
+.storage-usage-manage:focus-visible {
   background: #edf5f7;
 }
-.task-file-quota {
+.storage-usage-quota {
   flex: none;
   white-space: nowrap;
   font-size: 11px;
   font-variant-numeric: tabular-nums;
   color: #596477;
 }
-.task-file-usage {
+.storage-usage-track {
   flex: 1 1 48px;
   padding-block: 9px;
 }
-.task-file-meter {
+.storage-usage-meter {
   display: flex;
   height: 6px;
   border-radius: 3px;
   overflow: hidden;
   background: #e9edf1;
 }
-.task-file-meter span {
+.storage-usage-meter span {
   flex: 0 1 8px;
 }
-.task-file-meter-memo {
+.storage-usage-meter-memo {
   background: #18a2c1;
 }
-.task-file-meter-other,
-.task-file-meter-used {
+.storage-usage-meter-other,
+.storage-usage-meter-used {
   background: #788ca1;
 }
-.task-file-meter[data-unavailable] {
+.storage-usage-meter[data-unavailable] {
   box-sizing: border-box;
   background: none;
   border: 1px dashed #8894a2;
 }
-.task-file-tooltip,
+.storage-usage-tooltip,
 .planner-save-hint {
   z-index: 1;
   pointer-events: none;
@@ -134,7 +131,7 @@
   color: white;
   background: #273548;
 }
-.task-file-usage-card {
+.storage-usage-card {
   max-width: min(210px, calc(100vw - 12px));
   padding: 9px 12px;
   border: 1px solid #b0afaf;
@@ -145,20 +142,15 @@
   font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
-.task-file-usage-segment {
+.storage-usage-segment {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: center;
   gap: 6px;
 }
-.task-file-usage-card p {
+.storage-usage-card p {
   margin: 2px 0 0;
   color: #596477;
-}
-.task-file-footer + .task-detail-actions .planner-submit {
-  flex-shrink: 0;
-  min-height: 24px;
-  padding: 0 10px;
 }
 .task-detail-heading h3 {
   flex: 1;
@@ -450,9 +442,17 @@
   cursor: pointer;
 }
 .wmde-markdown .memo-diagram { display: block; margin-block: 8px; }
-.wmde-markdown .katex:has(> math[display="block"]) {
-  display: block;
+/* KaTeX resets its counters on body, outside the memo's shadow tree. */
+.wmde-markdown { counter-reset: katexEqnNo mmlEqnNo; }
+.wmde-markdown .katex-display {
   max-inline-size: 100%;
   overflow-x: auto;
+  overflow-y: hidden;
+  padding: 0.35em;
 }
-.wmde-markdown math[display="block"] { padding-block-end: 0.5em; }
+.wmde-markdown .katex-display > .katex {
+  min-inline-size: max-content;
+}
+.wmde-markdown .katex-display > .katex > .katex-html:has(> .katex-tag) {
+  padding-inline: 2em;
+}

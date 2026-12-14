@@ -52,7 +52,7 @@ export function createTaskChecks(getState: () => PanelState, save: (command: Che
       try {
         let record: PersonalRecord | undefined;
         if (row.type !== '개인') {
-          const snapshot = snapshotSchema.parse({ key: row.key, courseId: row.courseId, termId: row.termId, courseName: row.courseName, title: row.title, type: row.type, due: row.due });
+          const snapshot = snapshotSchema.parse({ key: row.key, courseId: row.courseId, termId: row.termId, courseName: row.courseName, title: row.title, type: row.type, due: row.due, ...(row.quizId ? { quizId: row.quizId } : {}) });
           record = { schemaVersion: 1, value: checked ? 'handled' : 'none', mutationId: crypto.randomUUID(), updatedAt: new Date().toISOString(), snapshot };
         }
         const result = await save({ row, checked, ...(record ? { record } : {}) });

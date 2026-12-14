@@ -1623,6 +1623,20 @@ describe("assignment unlock refresh", () => {
     expect(vi.mocked(createPanel)).toHaveBeenCalledOnce();
   });
 
+  it("retains a future video start through an earlier quiz or assignment refresh", async () => {
+    vi.mocked(reportPendingVideos).mockImplementationOnce(async (_terms, _courses, _user, _signal, report, scope) => {
+      scope!.unlocks.set("101", now + 2000);
+      report?.({ status: "confirmed", checkedAt: now, items: [] });
+      return true;
+    });
+    await setup([now + 1000]);
+    await vi.advanceTimersByTimeAsync(1999);
+    expect(reportPendingVideos).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(reportPendingVideos).toHaveBeenCalledTimes(2);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it("refreshes simultaneous starts once, then schedules the next start without repeating videos or terms", async () => {
     const h = await setup([now + 1_000, now + 1_000, now + 2_000]);
     expect(h.summary()).toMatchObject({ count: 3, displayedCount: 0 });

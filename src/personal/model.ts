@@ -5,10 +5,12 @@ const id = z.string().regex(/^[1-9]\d*$/);
 export const snapshotSchema = z.strictObject({
   key: z.string().min(1).max(1000), courseId: id, termId: id,
   courseName: z.string().min(1).max(1024), title: z.string().min(1).max(8192),
-  type: z.enum(['과제', '동영상']),
+  type: z.enum(['과제', '동영상', '퀴즈']),
+  quizId: id.optional(),
   due: z.discriminatedUnion('kind', [z.object({ kind: z.literal('known'), at: z.iso.datetime({ offset: true }) }), z.object({ kind: z.literal('none') }), z.object({ kind: z.literal('unknown'), reason: z.enum(['missing', 'invalid']) })]),
 }).refine(s => {
-  if (s.type === '과제') return new RegExp(`^assignment:${s.courseId}:[1-9]\\d*$`).test(s.key);
+  if (s.type !== '퀴즈' && s.quizId !== undefined) return false;
+  if (s.type !== '동영상') return new RegExp(`^assignment:${s.courseId}:[1-9]\\d*$`).test(s.key);
   try {
     if (!s.key.startsWith('video:')) return false;
     const a = JSON.parse(s.key.slice(6));

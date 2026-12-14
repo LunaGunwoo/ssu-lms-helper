@@ -24,6 +24,7 @@ export function TaskPopover({
   close,
   children,
   headerAction,
+  storageUsage,
   footerAction,
   inputFocus = false,
   fullscreen,
@@ -38,6 +39,7 @@ export function TaskPopover({
   close: () => void;
   children: ReactNode;
   headerAction?: ReactNode;
+  storageUsage?: ReactNode;
   footerAction?: ReactNode;
   inputFocus?: boolean;
   fullscreen: boolean;
@@ -207,6 +209,7 @@ export function TaskPopover({
           </div>
           {children}
         </div>
+        {storageUsage}
         {footerAction && (
           <div className="task-detail-footer">{footerAction}</div>
         )}

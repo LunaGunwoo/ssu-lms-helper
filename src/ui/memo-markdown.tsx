@@ -2,8 +2,9 @@ import { createContext, memo, useContext, useId, useMemo, useState, type Compone
 import MDEditor, { type MDEditorProps } from "@uiw/react-md-editor";
 import { browser } from "wxt/browser";
 import remarkBreaks from "remark-breaks";
-import remarkMath from "remark-math";
+import { remarkMemoMath } from "./memo-math";
 import rehypeKatex from "rehype-katex";
+import "katex/dist/katex.min.css";
 import type { Parents, Root as MarkdownRoot } from "mdast";
 import type { Element, Root } from "hast";
 import { memoTaskOffset } from "../lms/planner-memo";
@@ -20,24 +21,6 @@ function stripMemoHtml() {
       }
     }
     strip(tree);
-  };
-}
-
-function standaloneMath() {
-  return (tree: MarkdownRoot, file: { value: unknown }) => {
-    for (const paragraph of tree.children) {
-      if (paragraph.type !== "paragraph" || paragraph.children.length !== 1) continue;
-      const child = paragraph.children[0];
-      const offset = child?.position?.start.offset;
-      if (child?.type === "inlineMath" && offset !== undefined && String(file.value).startsWith("$$", offset)) {
-        paragraph.data = { ...paragraph.data, hName: "div" };
-        child.data = {
-          hName: "code",
-          hProperties: { className: ["language-math", "math-display"] },
-          hChildren: [{ type: "text", value: child.value }],
-        };
-      }
-    }
   };
 }
 
@@ -162,9 +145,9 @@ export function useMemoPreviewOptions(): PreviewOptions {
     const prefix = "memo-" + id + "-";
     return {
       wrapperElement: { "data-color-mode": "light" },
-      remarkPlugins: [stripMemoHtml, remarkMath, standaloneMath, remarkBreaks],
+      remarkPlugins: [stripMemoHtml, remarkMemoMath, remarkBreaks],
       remarkRehypeOptions: { clobberPrefix: prefix },
-      rehypePlugins: [[rehypeMemoDetails, prefix], [rehypeKatex, { output: "mathml", trust: false }]],
+      rehypePlugins: [[rehypeMemoDetails, prefix], [rehypeKatex, { trust: false }]],
       urlTransform: (value, key, node) => key === "href" && value.startsWith("#")
         ? (footnote(node) ? value : "#" + prefix + "heading-" + value.slice(1))
         : memoUrl(value)?.href,

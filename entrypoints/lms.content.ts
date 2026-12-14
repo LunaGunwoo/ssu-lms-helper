@@ -23,6 +23,7 @@ import {
 import { browser } from "wxt/browser";
 import { defineContentScript } from "wxt/utils/define-content-script";
 import { isDashboard, waitForDashboard } from "../src/dashboard";
+import { watchDashboardLayout } from "../src/dashboard-layout";
 import { startCourseTitleLinks } from "../src/lms/course-title-links";
 import { isCanvasUrl, PAGE_MATCHES } from "../src/messaging/ready";
 import { reportReady } from "../src/messaging/report-ready";
@@ -37,7 +38,7 @@ import { reportTermScope, type TermScope } from "../src/lms/terms";
 import { reportCourses } from "../src/lms/courses";
 import { getAssignmentDetail, reportAssignments, dueAssignmentCourses } from "../src/lms/assignments";
 import { createAcademicReader, setAcademicReader, readMetadata, type MetadataReadResult } from '../src/lms/shared-read';
-import { reportPendingVideos } from "../src/lms/pending-videos";
+import { reportPendingVideos, type VideoScope } from "../src/lms/pending-videos";
 import {
   learningListLink,
   moduleItemLink,
@@ -423,6 +424,7 @@ export default defineContentScript({
       user: CurrentUser,
       automatic = false,
       metadata?:MetadataReadResult,
+      previousVideos?: VideoScope,
     ) => {
       stopCollection();
       if (ctx.isInvalid) return;
@@ -455,7 +457,12 @@ export default defineContentScript({
 
       courseController = new AbortController();
       const signal = courseController.signal;
-      videoResolver = createVideoResolver(user, signal);
+      const now = Date.now();
+      const dueVideos = new Set([...previousVideos?.unlocks ?? []].filter(([, at]) => at <= now).map(([id]) => id));
+      const refreshVideos = !automatic || dueVideos.size > 0;
+      const videoScope: VideoScope = !refreshVideos && previousVideos
+        ? previousVideos : { modules: new Map(), unlocks: new Map() };
+      videoResolver = createVideoResolver(user, signal, videoScope.modules);
       const isCurrentScope = () => {
         if (signal.aborted || ctx.isInvalid || !isDashboard(document))
           return false;
@@ -467,7 +474,7 @@ export default defineContentScript({
       };
       const collect = async () => {
         if (automatic) {
-          setAcademicReader(createAcademicReader(user,{kind:'unlock',demand:crypto.randomUUID()},dueAssignmentCourses(user)));
+          setAcademicReader(createAcademicReader(user,{kind:'unlock',demand:crypto.randomUUID()},dueAssignmentCourses(user, now),false,dueVideos));
           if (!isCurrentScope()) return;
           const current = await getCurrentUser(signal);
           if (!isCurrentScope()) return;
@@ -508,7 +515,7 @@ export default defineContentScript({
         }
         const courseTerms = new Map(courses.map(course=>[course.id,course.termId]));
         let pendingVideos = Promise.resolve(true);
-        if (!automatic) {
+        if (refreshVideos) {
           pendingVideos = reportPendingVideos(
             scope.ids,
             courses,
@@ -527,9 +534,10 @@ export default defineContentScript({
               state = { ...state, videos: section };
               paint();
             },
+            videoScope,
           );
         }
-        const nextUnlockAt = await reportAssignments(
+        const assignmentUnlock = await reportAssignments(
           courses,
           user,
           signal,
@@ -552,7 +560,8 @@ export default defineContentScript({
         if (!isCurrentScope()) return;
         state = { ...state, busy: false, message: "" };
         paint();
-        if (nextUnlockAt === null) return;
+        const nextUnlockAt = Math.min(assignmentUnlock ?? Infinity, ...videoScope.unlocks.values());
+        if (!Number.isFinite(nextUnlockAt)) return;
         const schedule = () => {
           if (!isCurrentScope()) return;
           unlockTimer = setTimeout(
@@ -560,7 +569,7 @@ export default defineContentScript({
               unlockTimer = undefined;
               if (!isCurrentScope()) return;
               if (Date.now() < nextUnlockAt) schedule();
-              else onTermScope(scope, user, true);
+              else onTermScope(scope, user, true, undefined, videoScope);
             },
             Math.min(Math.max(nextUnlockAt - Date.now(), 0), 2_147_483_647),
           );
@@ -770,8 +779,10 @@ export default defineContentScript({
         ctx.signal,
       );
     };
+    const syncLayout = watchDashboardLayout(document, ctx.signal);
     let main: Element | null = document.querySelector(".xn-main-section");
     const observer = new MutationObserver(() => {
+      syncLayout();
       const current = document.querySelector(".xn-main-section");
       const dashboard = isDashboard(document);
       syncCourseTitles(dashboard ? current : null);

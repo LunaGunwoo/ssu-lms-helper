@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getAssignments, getAssignmentState, reportAssignments, type Assignment, type AssignmentState } from '../src/lms/assignments';
 import { getRestrictedCourseIds } from '../src/lms/courses';
 import { setDebugEnabled } from '../src/logging';
+import { assignmentSection } from '../src/ui/model';
 
 vi.mock('../src/lms/courses', () => ({ getRestrictedCourseIds: vi.fn() }));
 
@@ -77,6 +78,36 @@ afterEach(() => {
 });
 
 describe('assignment adapter', () => {
+  it('hides future quizzes like assignments and rechecks their locks at opening', async () => {
+    const start = '2026-10-21T01:00:00.000Z';
+    const quiz = { ...pendingAssignment(), submission_types: ['online_quiz'], quiz_id: 88,
+      due_at: null, unlock_at: start, locked_for_user: true };
+    const open = { ...quiz, unlock_at: null, locked_for_user: false };
+    fetchMock.mockImplementation(async input => response(String(input).endsWith('/profile') ? profile : [
+      quiz, quiz, { ...quiz, id: 2, submission_types: ['online_upload'] },
+      { ...quiz, id: 9, locked_for_user: false },
+      { ...open, id: 3, submission: assignment().submission },
+      { ...open, id: 4, submission: { ...open.submission, excused: true } },
+      { ...open, id: 5, published: false }, { ...open, id: 6, locked_for_user: true },
+      { ...open, id: 7, submission_types: ['external_tool'], is_quiz_assignment: true, quiz_id: 0, submission: null },
+      { ...open, id: 8, quiz_id: 99, submission: { ...assignment().submission, redo_request: true } },
+    ], String(input)));
+    const report = vi.fn();
+    expect(await reportAssignments([course(10)], user, controller.signal, report)).toBe(Date.parse(start));
+    const rows = assignmentSection(report.mock.calls[0]![0]).rows;
+    expect(rows.map(r => r.key)).toEqual(['assignment:10:7','assignment:10:8']);
+    expect(rows[0]).toMatchObject({ type: '퀴즈', note: '응시 상태 확인 필요', href: origin + '/courses/10/assignments/7' });
+    expect(rows[1]?.note).toBe('재응시 요청');
+    vi.setSystemTime(Date.parse(start));
+    expect(await reportAssignments([course(10)], user, controller.signal, report)).toBeNull();
+    expect(report.mock.calls[1]![0].items.map((item: Assignment) => item.id)).toEqual(['9','7','8']);
+    quiz.locked_for_user = false;
+    expect(await reportAssignments([course(10)], user, controller.signal, report)).toBeNull();
+    expect(assignmentSection(report.mock.calls[2]![0]).rows[0]).toMatchObject({
+      type: '퀴즈', href: origin + '/courses/10/quizzes/88', due: { kind: 'none' }, note: '',
+    });
+    expect(fetchMock.mock.calls.every(([url]) => url === firstUrl || String(url).endsWith('/profile'))).toBe(true);
+  });
   it('follows opaque next links even after an empty page and deduplicates normalized allowlisted items', async () => {
     const second = `${origin}${pathname}?opaque=a,b&include[]=submission`;
     const third = `${origin}${pathname}?opaque=last`;
@@ -126,8 +157,8 @@ describe('assignment adapter', () => {
       { ...assignment(9), published: undefined },
     ]));
     const result = await getAssignments('10', controller.signal);
-    expect(result.items.map(item => item.id)).toEqual(['1', '9']);
-    expect(result).toMatchObject({ invalidItems: 3, unsupportedItems: 2, hiddenItems: 2, unknownItems: 1 });
+    expect(result.items.map(item => item.id)).toEqual(['1', '5', '9']);
+    expect(result).toMatchObject({ invalidItems: 3, unsupportedItems: 1, hiddenItems: 2, unknownItems: 1 });
   });
 
   it.each([

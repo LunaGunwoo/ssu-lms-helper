@@ -29,9 +29,10 @@ export function videoLocator(source: Pick<PersonalSnapshot, 'key' | 'courseId' |
     return { courseId: source.courseId, sectionId: locator[1] as unknown, unitId: locator[2] as unknown, componentId: locator[3] };
   } catch { return null; }
 }
-export function sourceLink(source: Pick<PersonalSnapshot, 'key' | 'courseId' | 'type'>, context?: VideoLinkContext) {
+export function sourceLink(source: Pick<PersonalSnapshot, 'key' | 'courseId' | 'type' | 'quizId'>, context?: VideoLinkContext) {
   const courseHref = `https://canvas.ssu.ac.kr/courses/${source.courseId}`;
-  if (source.type === '과제') return { href: `${courseHref}/assignments/${source.key.split(':')[2]}`, note: '' };
+  if (source.type === '퀴즈' && positiveId(source.quizId)) return { href: `${courseHref}/quizzes/${source.quizId}`, note: '' };
+  if (source.type === '과제' || source.type === '퀴즈') return { href: `${courseHref}/assignments/${source.key.split(':')[2]}`, note: '' };
   // Canvas videos need a module-item lookup on click. Never present the attendance tool as a direct video link.
   const unresolved = { href: '', note: '' };
   const locator = videoLocator(source), toolId = context?.courseBuilderToolId;

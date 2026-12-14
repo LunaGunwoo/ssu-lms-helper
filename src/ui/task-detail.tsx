@@ -130,7 +130,6 @@ export function TaskDetailPopover({
     ? detail.body.value
     : undefined;
   const memoFileUsage = detail?.memoFileUsage;
-  const showFileFooter = memoFileUsage && !confirmDelete && !confirmPurge;
   const date = detail?.due ?? row.due;
   const dateText =
     date.kind === "known"
@@ -181,6 +180,9 @@ export function TaskDetailPopover({
         )
       }
       close={close}
+      storageUsage={memoFileUsage && !confirmDelete && !confirmPurge && (
+        <StorageUsageBar usage={memoFileUsage} />
+      )}
       footerAction={confirmPurge && purgeArchive && purgeId ? (
         <div className="task-detail-actions">
           <button type="button" className="task-cancel" disabled={purging} onClick={() => setConfirmPurge(false)}>
@@ -236,34 +238,29 @@ export function TaskDetailPopover({
             삭제
           </button>
         </div>
-      ) : showFileFooter || hasFooterActions ? (
-        <>
-          {showFileFooter && <MemoFileFooter usage={memoFileUsage} />}
-          {hasFooterActions && (
-            <div className="task-detail-actions">
-              {restoreActions && (
-                <button
-                  type="button"
-                  className="planner-submit"
-                  disabled={restoring || row.due.kind !== "known"}
-                  onClick={() => void restoreActions.restore(row.key.slice(8))}
-                >
-                  {restoreState?.saving ? "복원 중" : "복원"}
-                </button>
-              )}
-              {purgeId && (
-                <button
-                  type="button"
-                  className="planner-submit planner-submit-danger-outline"
-                  disabled={restoring}
-                  onClick={() => { setDeleteError(false); setConfirmPurge(true); }}
-                >
-                  영구 삭제
-                </button>
-              )}
-            </div>
+      ) : hasFooterActions ? (
+        <div className="task-detail-actions">
+          {restoreActions && (
+            <button
+              type="button"
+              className="planner-submit"
+              disabled={restoring || row.due.kind !== "known"}
+              onClick={() => void restoreActions.restore(row.key.slice(8))}
+            >
+              {restoreState?.saving ? "복원 중" : "복원"}
+            </button>
           )}
-        </>
+          {purgeId && (
+            <button
+              type="button"
+              className="planner-submit planner-submit-danger-outline"
+              disabled={restoring}
+              onClick={() => { setDeleteError(false); setConfirmPurge(true); }}
+            >
+              영구 삭제
+            </button>
+          )}
+        </div>
       ) : undefined}
       headerAction={
         row.type === "개인" && (deleteActions || editActions) ? (
@@ -435,7 +432,7 @@ function useFileTooltip(open: boolean, setOpen: (open: boolean) => void, visible
   };
 }
 
-function MemoFileFooter({ usage }: { usage: NonNullable<TaskDetail["memoFileUsage"]> }) {
+function StorageUsageBar({ usage }: { usage: NonNullable<TaskDetail["memoFileUsage"]> }) {
   const [activeTip, setActiveTip] = useState<"manage" | "usage" | null>(null);
   const [hoveredSegment, setHoveredSegment] = useState(0);
   const changeTip = (target: "manage" | "usage", open: boolean) => {
@@ -473,10 +470,10 @@ function MemoFileFooter({ usage }: { usage: NonNullable<TaskDetail["memoFileUsag
   ];
   const description = amounts.join(" · ");
   return (
-    <div className="task-file-footer">
+    <div className="storage-usage-bar">
       <a
         {...manageTip.anchor}
-        className="task-file-manage"
+        className="storage-usage-manage"
         href="https://canvas.ssu.ac.kr/files"
         target="_blank"
         rel="noopener noreferrer"
@@ -484,14 +481,14 @@ function MemoFileFooter({ usage }: { usage: NonNullable<TaskDetail["memoFileUsag
       >
         <HardDrive size={14} aria-hidden="true" />
       </a>
-      <span className="task-file-quota" aria-hidden="true">{quotaLabel}</span>
+      <span className="storage-usage-quota" aria-hidden="true">{quotaLabel}</span>
       {manageTip.open && (
-        <div {...manageTip.tooltip} className="task-file-tooltip" aria-hidden="true">내 파일 열기</div>
+        <div {...manageTip.tooltip} className="storage-usage-tooltip" aria-hidden="true">내 파일 열기</div>
       )}
-      <div className="task-file-usage">
+      <div className="storage-usage-track">
         <div
           {...usageTip.anchor}
-          className="task-file-meter"
+          className="storage-usage-meter"
           data-unavailable={!quota || undefined}
           tabIndex={0}
           role={quota ? "meter" : "img"}
@@ -504,7 +501,7 @@ function MemoFileFooter({ usage }: { usage: NonNullable<TaskDetail["memoFileUsag
           {quota && segments.map((part, index) => (
             <span
               key={part.key}
-              className={`task-file-meter-${part.key}`}
+              className={`storage-usage-meter-${part.key}`}
               style={{ flexGrow: part.bytes / scale }}
               onMouseEnter={() => setHoveredSegment(index)}
             />
@@ -512,8 +509,8 @@ function MemoFileFooter({ usage }: { usage: NonNullable<TaskDetail["memoFileUsag
         </div>
       </div>
       {usageTip.open && (
-        <div {...usageTip.tooltip} className="task-file-tooltip task-file-usage-card" aria-hidden="true">
-          <div className="task-file-usage-segment">
+        <div {...usageTip.tooltip} className="storage-usage-tooltip storage-usage-card" aria-hidden="true">
+          <div className="storage-usage-segment">
             <segment.Icon size={14} aria-hidden="true" />
             <span>{segment.label}</span>
             <strong>{formatBytes(segment.bytes)}</strong>

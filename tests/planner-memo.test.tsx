@@ -26,6 +26,142 @@ it("reads untagged Markdown and strips just the legacy first-line marker", () =>
   expect(toggleMemoTask("- \\[x] escaping", 3, false)).toBe("- \\[x] escaping");
 });
 
+async function withPreview(body: string, check: (node: HTMLElement, toggle: ReturnType<typeof vi.fn>) => void | Promise<void>) {
+  const node = document.createElement("div");
+  const root = createRoot(node);
+  const toggle = vi.fn();
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  try {
+    await act(async () => root.render(<MemoMarkdown body={body} onTaskChange={toggle} />));
+    await check(node, toggle);
+  } finally {
+    await act(async () => root.unmount());
+    vi.unstubAllGlobals();
+  }
+}
+
+it("renders all six sections of a memo with attached multiline math fences", async () => {
+  const body = String.raw`### 1. 인라인 수식 (Inline Math)
+문장 속에 포함되는 수식 테스트: $e^{i\pi} + 1 = 0$, $a^2 + b^2 = c^2$, $E = mc^2$, 그리고 $\lim_{x \to 0} \frac{\sin x}{x} = 1$ 입니다.
+
+### 2. 기본 연산 및 분수, 거듭제곱근
+$$x = \frac{-b \pm \sqrt{b^2 - 4ac}}{2a}$$
+
+$$1 + \frac{1}{1 + \frac{1}{1 + \frac{1}{1 + x}}}$$
+
+### 3. 극한, 미분, 적분 (Calculus)
+$$\int_{-\infty}^{\infty} e^{-x^2} \, dx = \sqrt{\pi}$$
+
+$$f(x) = \sum_{n=0}^{\infty} \frac{f^{(n)}(a)}{n!} (x - a)^n$$
+
+### 4. 다중 줄 정렬 (aligned & gather)
+$$\begin{aligned}
+(a + b)^2 &= (a + b)(a + b) \\
+&= a^2 + 2ab + b^2
+\end{aligned}$$
+
+$$\begin{gather}
+a_1 = b_1 + c_1 \\
+a_2 = b_2 + c_2 - d_2
+\end{gather}$$
+
+### 5. 행렬 및 조건부 함수 (Matrices & Cases)
+$$R(\theta) = \begin{bmatrix} \cos\theta & -\sin\theta \\ \sin\theta & \cos\theta \end{bmatrix}$$
+
+$$A = \begin{pmatrix} a_{11} & a_{12} \\ a_{21} & a_{22} \end{pmatrix}, \quad \det(A) = \begin{vmatrix} a_{11} & a_{12} \\ a_{21} & a_{22} \end{vmatrix} = a_{11}a_{22} - a_{12}a_{21}$$
+
+$$f(n) = \begin{cases}
+n / 2 & \text{if } n \equiv 0 \pmod{2} \\
+3n + 1 & \text{if } n \equiv 1 \pmod{2}
+\end{cases}$$
+
+### 6. 그리스 문자 및 집합/논리 기호
+$$\alpha, \beta, \gamma, \delta, \epsilon, \varepsilon, \theta, \lambda, \mu, \pi, \sigma, \phi, \varphi, \omega \quad \Gamma, \Delta, \Theta, \Lambda, \Sigma, \Omega$$
+
+$$\forall x \in \mathbb{R}, \exists y \in \mathbb{N} \text{ s.t. } A \cup B \neq \emptyset \implies A \subset C \iff x \equiv y \pmod{m}$$`;
+  await withPreview(body, node => {
+    expect(node.querySelectorAll("h3")).toHaveLength(6);
+    expect(node.querySelectorAll("p .katex")).toHaveLength(4);
+    expect(node.querySelectorAll(".katex-display")).toHaveLength(11);
+    expect(node.querySelector(".katex-error")).toBeNull();
+    expect(Array.from(node.querySelectorAll(".katex-display annotation"), n => n.textContent))
+      .toEqual(Array.from(body.matchAll(/\$\$([\s\S]*?)\$\$/g), m => m[1]));
+  });
+});
+
+it.each(["\n", "\r\n"])("keeps math boundaries and original task offsets with %j", async eol => {
+  const matrix = String.raw`\begin{Vmatrix}
+x & y \\
+z & v
+\end{Vmatrix}`;
+  const body = [
+    "본문", "$$" + matrix + "$$", "$$x", "+y", "$$  ", "$$", "z$$", "$$", "a", "", "+b", "$$",
+    "다음 문단", "", "- [ ] 할 일",
+  ].join("\n").replaceAll("\n", eol);
+  await withPreview(body, async (node, toggle) => {
+    expect(Array.from(node.querySelectorAll(".katex-display annotation"), n => n.textContent))
+      .toEqual([matrix, "x\n+y", "z", "a\n\n+b"]);
+    expect(node.textContent).toContain("다음 문단");
+    await act(async () => node.querySelector<HTMLInputElement>("input[type=checkbox]")!.click());
+    expect(toggle).toHaveBeenCalledExactlyOnceWith(body.indexOf("[ ]") + 1, true);
+  });
+});
+
+it("leaves code, escaped markers and longer fences alone and isolates invalid math", async () => {
+  const body = [
+    "`$$inline$$`", "```\n$$code$$\n```", "```mermaid\n$$diagram$$\n```",
+    "\\$\\$escaped\\$\\$", "$$$\nx\n$$$", "$$\\frac{$$", "$$ok$$",
+  ].join("\n\n");
+  await withPreview(body, node => {
+    expect(node.querySelector("p code")?.textContent).toBe("$$inline$$");
+    expect(node.querySelector("pre code")?.textContent).toContain("$$code$$");
+    expect(node.querySelector("[data-diagram]")?.textContent).toContain("$$diagram$$");
+    expect(node.textContent).toContain("$$escaped$$");
+    expect(node.querySelectorAll(".katex-error")).toHaveLength(1);
+    expect(Array.from(node.querySelectorAll(".katex-display annotation"), n => n.textContent)).toEqual(["x", "ok"]);
+  });
+});
+
+it.each(["$$unfinished", "$$\nx", "$$x\\$$"])("preserves later Markdown after %s", async opening => {
+  await withPreview(opening + "\n\n### 제목\n\n- [ ] 할 일\n\n$$\ny\n$$", node => {
+    expect(node.querySelector("h3")?.textContent).toBe("제목");
+    expect(node.querySelector("input[type=checkbox]")).not.toBeNull();
+    expect(node.querySelectorAll(".katex")).toHaveLength(1);
+    expect(node.querySelector(".katex-display annotation")?.textContent).toBe("y");
+  });
+});
+
+it("preserves blockquote and list boundaries around math", async () => {
+  await withPreview("> $$a\n> +b$$\n\n- $$c\n  +d$$\n- [ ] 뒤 항목", node => {
+    expect(node.querySelector("blockquote .katex-display annotation")?.textContent).toBe("a\n+b");
+    expect(node.querySelector("li .katex-display annotation")?.textContent).toBe("c\n+d");
+    expect(node.querySelector("li input[type=checkbox]")).not.toBeNull();
+  });
+});
+
+it("renders visual KaTeX with accessible MathML and preserves aligned rows", async () => {
+  const body = [
+    "본문 $\\sqrt{x}$ 본문", "$$x+1$$",
+    String.raw`$$
+\begin{align}
+f(x) &= (x+2)^2 \\
+    &= x^2 + 4x + 4
+\end{align}
+$$`,
+    "$\\frac{$ 뒤 문장",
+  ].join("\n\n");
+  await withPreview(body, node => {
+    expect(node.querySelectorAll('.katex-html[aria-hidden="true"]')).toHaveLength(3);
+    expect(node.querySelectorAll(".katex-mathml > math")).toHaveLength(3);
+    expect(node.querySelector("p .katex-html svg path")).not.toBeNull();
+    expect(node.querySelectorAll(".katex-display")).toHaveLength(2);
+    expect(node.querySelector(".katex-display .col-align-r")?.textContent).toContain("f(x)");
+    expect(node.querySelectorAll(".katex-display .col-align-l .mrel")).toHaveLength(2);
+    expect(node.querySelector(".katex-error")).not.toBeNull();
+    expect(node.textContent).toContain("뒤 문장");
+  });
+});
+
 it("uses source offsets for nested tasks and renders Markdown features through the shared component", async () => {
   const body = [
     "첫 줄\n둘째 줄", "새 문단",

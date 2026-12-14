@@ -1,0 +1,47 @@
+name: CI
+on:
+  push:
+    branches: [dev, main]
+  pull_request:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  verify:
+    name: SSU Chrome CI
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm install -g npm@11.6.3
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run zip
+      - name: Verify Chrome release
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          version=$(jq -r .version package.json)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          if [[ ! "$BASE" =~ ^0+$ ]]; then
+            previous=$(git show "$BASE:package.json" | jq -er .version)
+            printf '%s\n%s\n' "$previous" "$version" | sort -V -C
+          fi
+          jq -e --arg v "$version" '.version==$v and .packages[""].version==$v' package-lock.json
+          jq -e --arg v "$version" '.version==$v' .output/chrome-mv3/manifest.json
+          unzip -p ".output/ssu-lms-helper-$version-chrome.zip" manifest.json | jq -e --arg v "$version" '.version==$v'
+      - uses: actions/upload-artifact@v6
+        with:
+          name: chrome-extension
+          path: .output/*-chrome.zip
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 14

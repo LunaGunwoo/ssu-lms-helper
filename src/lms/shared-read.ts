@@ -52,7 +52,10 @@ export function readAcademic<T>(descriptor: AcademicDescriptor, signal: AbortSig
 export function readAssignmentBatch(courses: readonly Course[], signal: AbortSignal) {
   return reader?.outcomes(courses.map(course => ({kind:'assignments',course:course.id})), signal).then(results => { if(results.length && results.every(result=>result.validated && !['ACCOUNT_CHANGED','AUTH_REQUIRED'].includes(result.error ?? ''))) validatedBatches.add(signal); return results; });
 }
-export function createAcademicReader(user: CurrentUser, policy: ReadPolicy = {kind:'ttl'}, unlockCourses?: Set<string>, startupProof=false) {
+export function readModuleBatch(ids: string[], signal: AbortSignal) {
+  return reader?.outcomes(ids.map(course => ({kind:'modules', course})), signal);
+}
+export function createAcademicReader(user: CurrentUser, policy: ReadPolicy = {kind:'ttl'}, unlockCourses?: Set<string>, startupProof=false, unlockVideos = new Set<string>()) {
   const port = browser.runtime.connect({name:'academic-read-v1'});
   const gates=new Map<string,Set<()=>void>>();
   const waiting = new Map<string, {keys:string[]; proofs:Set<string>; values: Map<string, ReadOutcome>; resolve(value: unknown[]):void; reject(error:unknown):void}>();
@@ -155,18 +158,23 @@ export function createAcademicReader(user: CurrentUser, policy: ReadPolicy = {ki
   });
   const outcomes = async (descriptors: AcademicDescriptor[], signal: AbortSignal, retried = false, metadata?:MetadataContext): Promise<ReadOutcome[]> => {
       signal.throwIfAborted(); if (!descriptors.length) return [];
-      if(disconnected && !retried) { const next=createAcademicReader(user,policy,unlockCourses);setAcademicReader(next);return next.outcomes(descriptors,signal,true,metadata); }
+      if(disconnected && !retried) { const next=createAcademicReader(user,policy,unlockCourses,false,unlockVideos);setAcademicReader(next);return next.outcomes(descriptors,signal,true,metadata); }
       try {
-      if (policy.kind === 'unlock' && unlockCourses && descriptors.some(d=>d.kind==='assignments')) {
-        const force = descriptors.filter(d=>d.kind !== 'assignments' || unlockCourses.has(d.course));
-        const reuse = descriptors.filter(d=>!force.includes(d));
-        const groups = await Promise.all([request(force,signal,policy),request(reuse,signal,{kind:'ttl'})]);
-        const indexed = new Map([...force,...reuse].map((d,index)=>[key(d),groups.flat()[index]!]));
-        return descriptors.map(d=>indexed.get(key(d))!);
-      }
+        if (policy.kind === 'unlock' && unlockCourses && descriptors.some(d => d.kind === 'assignments' || d.kind === 'modules')) {
+          const force: AcademicDescriptor[] = [], reuse: AcademicDescriptor[] = [];
+          for (const descriptor of descriptors) {
+            const due = descriptor.kind === 'modules' ? unlockVideos.has(descriptor.course)
+              : descriptor.kind !== 'assignments' || unlockCourses.has(descriptor.course);
+            (due ? force : reuse).push(descriptor);
+          }
+          const groups = await Promise.all([request(force,signal,policy),request(reuse,signal,{kind:'ttl'})]);
+          const values = groups.flat();
+          const indexed = new Map([...force,...reuse].map((d,index)=>[key(d),values[index]!]));
+          return descriptors.map(d=>indexed.get(key(d))!);
+        }
         return await request(descriptors,signal,policy,metadata);
       }
-      catch(error) { if(disconnected && !retried && !signal.aborted) {const next=createAcademicReader(user,policy,unlockCourses);setAcademicReader(next);return next.outcomes(descriptors,signal,true,metadata);}throw error; }
+      catch(error) { if(disconnected && !retried && !signal.aborted) {const next=createAcademicReader(user,policy,unlockCourses,false,unlockVideos);setAcademicReader(next);return next.outcomes(descriptors,signal,true,metadata);}throw error; }
   };
   const request = async (descriptors: AcademicDescriptor[], signal: AbortSignal, policy: ReadPolicy, metadata?:MetadataContext): Promise<ReadOutcome[]> => {
       if (!descriptors.length) return [];
