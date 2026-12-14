@@ -24,7 +24,7 @@ export type TaskRow = {
   due: PendingVideo["due"];
   note: string;
 } & (
-  | { type: "과제" | "동영상"; href: string }
+  | { type: "과제" | "동영상" | "퀴즈"; href: string; quizId?: string | undefined }
   | {
       type: "개인";
       markedComplete: boolean | null;
@@ -85,25 +85,24 @@ export function assignmentSection(
   return {
     status: report.status,
     checkedAt: report.checkedAt,
-    rows: report.items.map((item) => ({
-      key: `assignment:${item.courseId}:${item.id}`,
-      courseId: item.courseId,
-      courseName: item.courseName,
-      title: item.title,
-      type: "과제",
-      due: item.due,
-      href: `https://canvas.ssu.ac.kr/courses/${item.courseId}/assignments/${item.id}`,
-      note: [
-        item.officialState === "resubmit_required"
-          ? "재제출 요청"
-          : ["unknown", "review_required"].includes(item.officialState)
-            ? "제출 상태 확인 필요"
-            : "",
-        item.lockedForUser === null ? "접근 정보 확인 필요" : "",
-      ]
-        .filter(Boolean)
-        .join(" · "),
-    })),
+    rows: report.items.map((item) => {
+      const quiz = item.quizId !== undefined;
+      const source = {
+        key: `assignment:${item.courseId}:${item.id}`,
+        courseId: item.courseId,
+        type: quiz ? "퀴즈" as const : "과제" as const,
+        ...(item.quizId ? { quizId: item.quizId } : {}),
+      };
+      const notes = [];
+      if (item.officialState === "resubmit_required") notes.push(quiz ? "재응시 요청" : "재제출 요청");
+      if (["unknown", "review_required"].includes(item.officialState))
+        notes.push(quiz ? "응시 상태 확인 필요" : "제출 상태 확인 필요");
+      if (item.lockedForUser === null) notes.push("접근 정보 확인 필요");
+      return {
+        ...source, courseName: item.courseName, title: item.title, due: item.due,
+        href: sourceLink(source).href, note: notes.join(" · "),
+      };
+    }),
   };
 }
 export function videoSection(report: CollectionReport<PendingVideo>): Section {
@@ -119,7 +118,8 @@ export function videoSection(report: CollectionReport<PendingVideo>): Section {
         title: item.title,
         type: "동영상",
         due: item.due,
-        ...sourceLink({ key, courseId: item.courseId, type: "동영상" }),
+        href: "",
+        note: item.accessUnknown ? "접근 정보 확인 필요" : "",
       };
     }),
   };
@@ -154,10 +154,10 @@ export function personalRows(state: PanelState) {
     row.type === "동영상" && row.courseId
       ? {
           ...row,
-          ...sourceLink(
+          href: sourceLink(
             { key: row.key, courseId: row.courseId, type: row.type },
             state.videoLinks,
-          ),
+          ).href,
         }
       : row,
   );

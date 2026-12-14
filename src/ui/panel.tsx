@@ -53,6 +53,7 @@ function sectionLabel(name: string, section: Section) {
   );
 }
 const noSubscribe = () => () => {};
+const taskIcon = { 과제: "assignment", 퀴즈: "quiz", 동영상: "video" };
 function TaskText({ row }: { row: TaskRow }) {
   return (
     <>
@@ -60,7 +61,7 @@ function TaskText({ row }: { row: TaskRow }) {
         <i className="icon-note-light" role="img" aria-label="개인 할 일" />
       ) : (
         <i
-          className={`xnhti-icon ${row.type === "과제" ? "assignment" : "video"}`}
+          className={`xnhti-icon ${taskIcon[row.type]}`}
           role="img"
           aria-label={row.type}
           title={row.type}
@@ -200,7 +201,7 @@ export function TodoPanel({
     offsetX: number | null;
   } | null>(null);
   const detailRow = rows.find(
-    (row) => row.key === selected?.key && row.type !== "동영상",
+    (row) => row.key === selected?.key && (row.type === "과제" || row.type === "개인"),
   );
   const closeDetail = useCallback(() => setSelected(null), []);
   useEffect(() => {
@@ -273,7 +274,7 @@ export function TodoPanel({
   const refreshed = [state.assignments, state.videos]
     .map(
       (part, index) =>
-        (index ? "동영상" : "과제") +
+        (index ? "동영상" : "과제·퀴즈") +
         ": " +
         (part.checkedAt === undefined
           ? "아직 조회하지 않음"
@@ -300,6 +301,12 @@ export function TodoPanel({
                 {sectionLabel("과제", {
                   ...state.assignments,
                   rows: rows.filter((r) => r.type === "과제"),
+                })}
+              </span>
+              <span>
+                {sectionLabel("퀴즈", {
+                  ...state.assignments,
+                  rows: rows.filter((r) => r.type === "퀴즈"),
                 })}
               </span>
               <span>
@@ -514,7 +521,7 @@ export function TodoPanel({
                                 }
                               />
                             )}
-                            {row.type === "동영상" ? (
+                            {row.type === "동영상" || row.type === "퀴즈" ? (
                               row.href ? (
                                 <a
                                   className="task-link"

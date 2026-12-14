@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { getPendingVideos, reportPendingVideos } from '../src/lms/pending-videos';
+import { getPendingVideos, reportPendingVideos, type VideoScope } from '../src/lms/pending-videos';
 import { setDebugEnabled } from '../src/logging';
+import { createVideoResolver } from '../src/lms/video-links';
+import { personalRows, videoSection, emptySection } from '../src/ui/model';
 
 const fetchMock = vi.fn<typeof fetch>();
 const endpoint = 'https://canvas.ssu.ac.kr/learningx/api/v1/learn_activities/to_dos';
@@ -14,6 +16,50 @@ const video = (componentId = 101) => ({
 });
 const payload = (items: unknown[] = [video()]) => ({ to_dos: [{ course_id: 1, todo_list: items }] });
 let controller: AbortController;
+
+it('filters confirmed restrictions, retains unknowns and reuses the checked modules on click', async () => {
+  const start = Date.parse('2026-10-21T01:00:00Z');
+  vi.setSystemTime(start - 1000);
+  const moduleItem = (id: number, fields = {}, moduleId = id + 100) => ({
+    module_item_id: moduleId, content_type: 'attendance_item', title: 'Video',
+    content_data: { item_id: id, course_id: 1, use_attendance: true, item_content_type: 'commons',
+      item_content_data: { content_type: 'movie' }, published: true, opened: true, unlock_at: null, ...fields },
+  });
+  const future = { unlock_at: new Date(start).toISOString() };
+  const feed = payload([1,2,3,4,5,6,7,8].map(video));
+  feed.to_dos.push({ course_id: 2, todo_list: [video(1)] });
+  fetchMock.mockImplementation(async input => {
+    const url = String(input);
+    if (url.endsWith('/profile')) return response(profile, url);
+    if (url.includes('/to_dos')) return response(feed, url);
+    if (url.includes('/courses/2/')) return response({}, url, 503);
+    return response([{ module_items: [
+      moduleItem(1), moduleItem(2, { published: false }), moduleItem(3, { opened: false }),
+      moduleItem(4, future), moduleItem(5, { ...future, opened: false }), moduleItem(6, { opened: null }),
+      moduleItem(7), moduleItem(7, {}, 700),
+    ] }], url);
+  });
+  const scope: VideoScope = { unlocks: new Map(), modules: new Map() };
+  const collect = async () => {
+    const output = vi.fn();
+    await reportPendingVideos(['10'], [course(), course('2'), course('3')], user, controller.signal, output, scope);
+    const videos = videoSection(output.mock.calls[0]![0]);
+    expect(videos.status).toBe('partial');
+    return personalRows({ busy: false, message: '', videos, assignments: emptySection() }).todo;
+  };
+  const rows = await collect();
+  expect(rows).toHaveLength(5);
+  expect(rows.map(row => row.note)).toEqual(['', ...Array(4).fill('접근 정보 확인 필요')]);
+  expect(scope.unlocks.get('1')).toBe(start);
+  const resolve = createVideoResolver(user, controller.signal, scope.modules);
+  await expect(resolve({ key: rows[0]!.key, courseId: '1', type: '동영상' }, '90')).resolves.toMatchObject({ moduleItemId: '101' });
+  expect(fetchMock.mock.calls.filter(([url]) => String(url).includes('/modules?'))).toHaveLength(2);
+  vi.setSystemTime(start);
+  const opened = await collect();
+  expect(scope.unlocks.size).toBe(0);
+  expect(opened).toHaveLength(6);
+  expect(opened.filter(row => !row.note).map(row => JSON.parse(row.key.slice(6))[3])).toEqual(['1','4']);
+});
 
 it('keeps video requests and callbacks identical across logging modes', async () => {
   fetchMock.mockImplementation(async input => response(String(input).includes('/profile') ? profile : payload(), String(input)));
@@ -151,14 +197,16 @@ it('discards a late response after cancellation and sends no new request in the 
 it.each([false, true])('reports the summary and nonempty table only after account confirmation: empty=%s', async empty => {
   let confirm!: () => void;
   fetchMock.mockImplementation(async input => String(input).endsWith('/profile')
-    ? new Promise(resolve => { confirm = () => resolve(response(profile, String(input))); }) : response(payload(empty ? [] : [video()])));
+    ? new Promise(resolve => { confirm = () => resolve(response(profile, String(input))); })
+    : String(input).includes('/modules?') ? response([], String(input)) : response(payload(empty ? [] : [video()])));
   const pending = reportPendingVideos(['10'], [course()], user, controller.signal);
   await vi.advanceTimersByTimeAsync(0);
   expect(console.info).not.toHaveBeenCalled();
   expect(console.table).not.toHaveBeenCalled();
   confirm();
   await expect(pending).resolves.toBe(true);
-  expect(fetchMock.mock.calls.map(call => String(call[0]).includes('/to_dos') ? 'todos' : 'profile')).toEqual(['todos', 'profile']);
+  expect(fetchMock.mock.calls.map(call => new URL(String(call[0])).pathname.split('/').pop()))
+    .toEqual(empty ? ['to_dos', 'profile'] : ['to_dos', 'modules', 'profile']);
   expect(console.info).toHaveBeenCalledExactlyOnceWith('[ssu-lms-helper]', 'PENDING_VIDEOS', 'CONFIRMED', { count: empty ? 0 : 1, invalidItems: 0, unsupportedItems: 0 });
   if (empty) expect(console.table).not.toHaveBeenCalled();
   else expect(console.table).toHaveBeenCalledExactlyOnceWith([{
@@ -232,7 +280,7 @@ it('stays silent and stops the chain if cancelled during the account check', asy
   complete();
   await expect(pending).resolves.toBe(false);
   await expect(reportPendingVideos(['10'], [course()], user, controller.signal)).resolves.toBe(false);
-  expect(fetchMock).toHaveBeenCalledTimes(2);
+  expect(fetchMock).toHaveBeenCalledTimes(3);
   expect(console.info).not.toHaveBeenCalled();
   expect(console.warn).not.toHaveBeenCalled();
   expect(console.table).not.toHaveBeenCalled();

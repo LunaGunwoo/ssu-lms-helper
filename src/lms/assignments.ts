@@ -36,12 +36,16 @@ const assignmentSchema = z.object({
   published: booleanSchema,
   locked_for_user: booleanSchema,
   submission_types: z.array(submissionTypeSchema.catch('unknown')).catch(['unknown']),
+  is_quiz_assignment: booleanSchema,
+  quiz_id: lmsIdSchema.nullable().catch(null),
   submission: submissionSchema,
 }).transform(item => ({
   id: item.id, courseId: item.course_id, title: item.name,
   due: item.due_at, unlock: item.unlock_at, updatedAt: item.updated_at,
   published: item.published, lockedForUser: item.locked_for_user,
   submissionTypes: item.submission_types, submission: item.submission,
+  ...(item.submission_types.includes('online_quiz') || item.is_quiz_assignment === true
+    ? { quizId: item.quiz_id } : {}),
 }));
 export type Assignment = z.infer<typeof assignmentSchema>;
 export type AssignmentDisplay = Assignment & { courseName: string; officialState: AssignmentState };
@@ -132,7 +136,7 @@ export async function getAssignments(courseId: string, signal: AbortSignal): Pro
       const item = parsed.data;
       if (seen.has(item.id)) continue;
       seen.add(item.id);
-      if (item.submissionTypes.some(type => type === 'online_quiz' || type === 'discussion_topic')) {
+      if (item.submissionTypes.includes('discussion_topic')) {
         result.unsupportedItems++;
       } else if (item.published === false || item.submission?.assignmentVisible === false) {
         result.hiddenItems++;
@@ -246,15 +250,14 @@ export async function reportAssignments(courses: readonly Course[], user: Curren
     }
     unlocks.set(JSON.stringify(user),upcoming);
     let nextUnlockAt: number | null = null;
-    const items = courses.flatMap(course => (itemsByCourse.get(course.id) ?? []).map(item => ({
-      courseName: course.name, ...item, officialState: getAssignmentState(item),
-    }))).filter(item => item.officialState !== 'submitted' && item.officialState !== 'excused').filter(item => {
-      if (item.unlock.kind !== 'known') return true;
-      const at = Date.parse(item.unlock.at);
-      if (at <= now) return true;
-      nextUnlockAt = nextUnlockAt === null ? at : Math.min(nextUnlockAt, at);
-      return false;
-    }).filter(item => item.lockedForUser !== true);
+    for (const at of upcoming.values()) nextUnlockAt = Math.min(nextUnlockAt ?? Infinity, at);
+    const items: AssignmentDisplay[] = [];
+    for (const course of courses) for (const item of itemsByCourse.get(course.id) ?? []) {
+      const officialState = getAssignmentState(item);
+      if (officialState === 'submitted' || officialState === 'excused') continue;
+      if (item.lockedForUser === true || (item.unlock.kind === 'known' && Date.parse(item.unlock.at) > now)) continue;
+      items.push({ courseName: course.name, ...item, officialState });
+    }
     summary.displayedCount = items.length;
     const checkedAt=Math.min(now,...(sharedResults??[]).flatMap(result=>result.checkedAt===undefined?[]:[result.checkedAt]));
     onResult?.({ items, checkedAt, status: summary.failedCourses && !summary.succeededCourses ? 'failed' : summary.failedCourses || summary.invalidItems || summary.restrictedCourses || summary.accessCheck === 'UNAVAILABLE' ? 'partial' : 'confirmed' });

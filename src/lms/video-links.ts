@@ -6,8 +6,7 @@ import type { PersonalSnapshot } from '../personal/model';
 import { readAcademic } from './shared-read';
 
 // One resolver per account and collection scope; the owner aborts it on refresh or scope change.
-export function createVideoResolver(user: CurrentUser, signal: AbortSignal) {
-  const courses = new Map<string, Promise<VideoResult>>();
+export function createVideoResolver(user: CurrentUser, signal: AbortSignal, courses = new Map<string, Promise<VideoResult>>()) {
   return async (source: Pick<PersonalSnapshot, 'key' | 'courseId' | 'type'>, toolId: string | null) => {
     signal.throwIfAborted();
     const locator = videoLocator(source);

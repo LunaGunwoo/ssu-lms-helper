@@ -5,7 +5,9 @@ import { getLearningXJson, lmsIdSchema, LmsRequestError } from './client';
 import { getCurrentUser, type CurrentUser } from './current-user';
 import type { Course } from './courses';
 import { booleanSchema, dateSchema } from './values';
-import { readAcademic, consumeVideoValidation, videoCheckedAt } from './shared-read';
+import { readAcademic, readModuleBatch, consumeVideoValidation, videoCheckedAt } from './shared-read';
+import { getVideos, type VideoResult } from './modules';
+import type { ReadOutcome } from './read-broker';
 
 const todosSchema = z.object({
   to_dos: z.array(z.object({ course_id: lmsIdSchema, todo_list: z.array(z.unknown()) })),
@@ -29,7 +31,7 @@ const pendingVideoSchema = z.object({
   title: item.title, due: item.due_date, mediaType: item.commons_type,
 }));
 
-export type PendingVideo = z.infer<typeof pendingVideoSchema> & { courseId: string; courseName: string };
+export type PendingVideo = z.infer<typeof pendingVideoSchema> & { courseId: string; courseName: string; accessUnknown?: boolean };
 export type PendingVideoResult = { items: PendingVideo[]; invalidItems: number; unsupportedItems: number };
 
 export async function getPendingVideos(termIds: readonly string[], courses: readonly Course[], signal: AbortSignal): Promise<PendingVideoResult> {
@@ -69,8 +71,51 @@ export async function getPendingVideos(termIds: readonly string[], courses: read
   return result;
 }
 
-// The return value gates subsequent collectors; an isolated request failure can still continue.
-export async function reportPendingVideos(termIds: readonly string[], courses: readonly Course[], user: CurrentUser, signal: AbortSignal, onResult?: (report: CollectionReport<PendingVideo>) => void): Promise<boolean> {
+export type VideoScope = {
+  modules: Map<string, Promise<VideoResult>>;
+  unlocks: Map<string, number>;
+};
+
+async function loadModules(ids: string[], signal: AbortSignal): Promise<ReadOutcome[]> {
+  const batch = readModuleBatch(ids, signal);
+  if (batch) return batch.catch(() => {
+    signal.throwIfAborted();
+    return ids.map(() => ({ error: 'REQUEST_FAILED' }));
+  });
+  const results: ReadOutcome[] = [];
+  for (const id of ids) {
+    signal.throwIfAborted();
+    try { results.push({ value: await getVideos(id, signal) }); }
+    catch { results.push({ error: 'REQUEST_FAILED' }); }
+  }
+  return results;
+}
+
+// Only the pending feed determines completion. Modules supply access and navigation.
+function visibleVideos(items: PendingVideo[], modules: Map<string, VideoResult>, scope?: VideoScope) {
+  const now = Date.now();
+  const visible: PendingVideo[] = [];
+  scope?.unlocks.clear();
+  for (const [id, result] of modules) scope?.modules.set(id, Promise.resolve(result));
+  for (const item of items) {
+    const video = modules.get(item.courseId)?.items.find(v => v.courseId === item.courseId && v.id === item.componentId);
+    if (!video || video.moduleItemIds.length !== 1) {
+      visible.push({ ...item, accessUnknown: true });
+      continue;
+    }
+    const at = video.unlock.kind === 'known' ? Date.parse(video.unlock.at) : null;
+    if (at !== null && at > now) {
+      scope?.unlocks.set(item.courseId, Math.min(at, scope.unlocks.get(item.courseId) ?? Infinity));
+      continue;
+    }
+    if (video.published === false || video.accessAllowed === false) continue;
+    const unknown = video.published === null || video.accessAllowed === null || video.unlock.kind === 'unknown';
+    visible.push(unknown ? { ...item, accessUnknown: true } : item);
+  }
+  return visible;
+}
+
+export async function reportPendingVideos(termIds: readonly string[], courses: readonly Course[], user: CurrentUser, signal: AbortSignal, onResult?: (report: CollectionReport<PendingVideo>) => void, scope?: VideoScope): Promise<boolean> {
   if (signal.aborted) return false;
   let result: PendingVideoResult | undefined;
   let failure: LmsRequestError['code'] = 'REQUEST_FAILED';
@@ -81,19 +126,33 @@ export async function reportPendingVideos(termIds: readonly string[], courses: r
     if (error instanceof LmsRequestError) failure = error.code;
   }
   try {
-    const current = consumeVideoValidation(signal) ? user : await getCurrentUser(signal);
+    signal.throwIfAborted();
+    const ids = [...new Set(result?.items.map(item => item.courseId))];
+    const outcomes = ids.length ? await loadModules(ids, signal) : [];
+    signal.throwIfAborted();
+    const modules = new Map<string, VideoResult>();
+    let checkedAt = videoCheckedAt(signal);
+    for (const [index, outcome] of outcomes.entries()) {
+      if (outcome.error === 'ACCOUNT_CHANGED' || outcome.error === 'AUTH_REQUIRED') throw new LmsRequestError(outcome.error);
+      if (!outcome.error && outcome.value) modules.set(ids[index]!, outcome.value as VideoResult);
+      if (outcome.checkedAt !== undefined) checkedAt = Math.min(checkedAt, outcome.checkedAt);
+    }
+    const validated = consumeVideoValidation(signal) && outcomes.every(outcome => outcome.validated);
+    const current = validated ? user : await getCurrentUser(signal);
     if (signal.aborted) return false;
     if (current.id !== user.id || current.loginId !== user.loginId) {
       logger.warn('PENDING_VIDEOS', 'ACCOUNT_CHANGED');
       onResult?.({ status: 'failed', items: [], checkedAt: Date.now(), fatal: true });
       return false;
     }
-    onResult?.({ items: result?.items ?? [], status: !result ? 'failed' : result.invalidItems ? 'partial' : 'confirmed', checkedAt: videoCheckedAt(signal) });
+    if (result) result = { ...result, items: visibleVideos(result.items, modules, scope) };
+    const partial = result?.invalidItems || modules.size !== ids.length;
+    onResult?.({ items: result?.items ?? [], status: !result ? 'failed' : partial ? 'partial' : 'confirmed', checkedAt });
     if (!result) {
       logger.warn('PENDING_VIDEOS', failure);
     } else {
       const summary = { count: result.items.length, invalidItems: result.invalidItems, unsupportedItems: result.unsupportedItems };
-      if (result.invalidItems) logger.warn('PENDING_VIDEOS', 'PARTIAL', summary);
+      if (partial) logger.warn('PENDING_VIDEOS', 'PARTIAL', summary);
       else logger.info('PENDING_VIDEOS', 'CONFIRMED', summary);
       if (logger.debugEnabled && result.items.length) {
         const formatter = new Intl.DateTimeFormat('ko-KR', {

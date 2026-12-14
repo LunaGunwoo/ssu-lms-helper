@@ -13,6 +13,35 @@ vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
 beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(now); vi.spyOn(document, 'hidden', 'get').mockReturnValue(false); });
 afterEach(() => { document.body.innerHTML = ''; vi.restoreAllMocks(); vi.useRealTimers(); });
 const now = Date.parse('2026-11-03T00:00:00Z');
+it('counts quizzes separately and keeps their direct links when handled and absent from the feed', async () => {
+  const host = document.createElement('div'), root = createRoot(host);
+  const quiz: TaskRow = { ...row, key: 'assignment:1:3', type: '퀴즈', title: 'Quiz', quizId: '99',
+    courseId: '1', termId: '10', href: 'https://canvas.ssu.ac.kr/courses/1/quizzes/99',
+    due: { kind: 'known', at: new Date(now - 1000).toISOString() } };
+  let latest: PanelState = { ...state, assignments: { status: 'confirmed', rows: [row, quiz] },
+    personal: { status: 'saved', pending: 0, records: [] } };
+  const checks = createTaskChecks(() => latest, async ({ record }) => {
+    latest = { ...latest, personal: { status: 'saved', pending: 0, records: [record!] } };
+    return { status: 'saved' };
+  }, () => {});
+  const paint = async () => act(async () => root.render(<TodoPanel state={latest} refresh={() => {}} />));
+  await paint();
+  expect(host.textContent).toContain('과제 1');
+  expect(host.textContent).toContain('퀴즈 1');
+  expect(host.querySelector('i.xnhti-icon.quiz')?.getAttribute('aria-label')).toBe('퀴즈');
+  expect(host.querySelector('tbody tr a')?.getAttribute('href')).toBe(quiz.href);
+  expect(host.querySelector('tbody tr a')?.getAttribute('target')).toBe('_blank');
+  await checks.toggle(quiz, true);
+  expect(personalRows(latest).handled).toHaveLength(1);
+  latest = { ...latest, assignments: emptySection('confirmed') };
+  await paint();
+  await act(async () => (host.querySelectorAll('[role="tab"]')[1] as HTMLButtonElement).click());
+  expect(host.querySelector('tbody tr a')?.getAttribute('href')).toBe(quiz.href);
+  expect(host.textContent).toContain('퀴즈 1');
+  await checks.toggle(personalRows(latest).handled[0]!, false);
+  expect(personalRows(latest).handled).toHaveLength(0);
+  await act(async () => root.unmount());
+});
 const row: TaskRow = { key: 'assignment:1:2', courseName: 'Fixture course', title: '<img src=x onerror=alert(1)>', type: '과제', due: { kind: 'known', at: new Date(now).toISOString() }, href: 'https://canvas.ssu.ac.kr/courses/1/assignments/2', note: '제출 상태 확인 필요' };
 const state: PanelState = { busy: false, message: '', assignments: { status: 'confirmed', rows: [row], checkedAt: now }, videos: { status: 'confirmed', rows: [{ ...row, key: 'video:1', type: '동영상', title: 'Video', href: 'https://canvas.ssu.ac.kr/courses/1' }], checkedAt: now } };
 it('uses the same video action in both tabs, locks only the loading video and displays explicit fallback links', async () => {

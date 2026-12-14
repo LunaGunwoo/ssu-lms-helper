@@ -46,6 +46,7 @@ button:disabled { opacity: .6; cursor: wait; }
 .xnhti-icon { display: inline-block; flex: 0 0 16px; width: 16px; height: 16px; background: center / contain no-repeat; }
 .xnhti-icon.video { background-image: url('https://canvas.ssu.ac.kr/learningx/images/dashboard-video.svg'); }
 .xnhti-icon.assignment { background-image: url('https://canvas.ssu.ac.kr/learningx/images/dashboard-assignment.svg'); }
+.xnhti-icon.quiz { background-image: url('https://canvas.ssu.ac.kr/learningx/images/dashboard-quiz.svg'); }
 .expired, .soon { color: #b42a43; }
 .urgent { color: #b42a43; font-weight: bold; }
 .empty { text-align: center; padding: 14px 0; margin: 0; color: #68738c; }
