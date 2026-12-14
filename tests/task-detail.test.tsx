@@ -949,7 +949,7 @@ it.each([
   { archived: false, bytes: 256, quota: null, summary: "용량 확인 불가" },
   { archived: false, bytes: 256, quota: { quota_used: 0, quota: 0 }, summary: "용량 확인 불가" },
   { archived: false, bytes: 256, quota: { quota_used: 1025, quota: 1024 }, summary: "1 KB / 1 KB" },
-])("keeps file usage in the fixed footer ($archived, $bytes bytes, quota $quota)", async ({ archived, bytes, quota, summary }) => {
+])("keeps file usage separate from footer actions ($archived, $bytes bytes, quota $quota)", async ({ archived, bytes, quota, summary }) => {
   const fileHref = "https://canvas.ssu.ac.kr/files/23/download";
   const fileNote = { ...note, details: `메모 파일: ${fileHref}#ssu-lms-helper-memo=5543deab-b940-4208-82b5-428bf33c1000` };
   const due = { kind: "known", at: "2026-11-20T00:00:00Z" } as const;
@@ -967,12 +967,13 @@ it.each([
     title: note.title, due, body: { kind: "text", value: "# File Markdown" },
     memoFileUsage: { bytes, quota },
   });
+  const purgeArchive = vi.fn(async () => "done" as const);
   const restore = vi.fn();
   const restoreActions = { restore, recheck: vi.fn(), connect: vi.fn(), retry: vi.fn() };
   const deleteActions = { remove: vi.fn(), recheck: vi.fn() };
   await act(async () => root.render(
     <TodoPanel state={latest} refresh={() => {}} loadDetail={loadDetail}
-      {...(archived ? { restoreActions } : { deleteActions })} />,
+      {...(archived ? { restoreActions, purgeArchive } : { deleteActions })} />,
   ));
   if (archived) await click(container.querySelectorAll('[role="tab"]')[2]!);
   await click(trigger(note.title));
@@ -982,17 +983,17 @@ it.each([
   const cell = description.lastElementChild!;
   expect(cell.textContent).not.toContain("내 파일 열기");
   expect(cell.querySelector(".task-detail-body h1")?.textContent).toBe("File Markdown");
-  const footer = container.querySelector(".task-detail-footer")!;
-  expect(footer.closest(".task-detail-scroll")).toBeNull();
-  const manage = footer.querySelector("a")!;
+  const usageBar = container.querySelector(".storage-usage-bar")!;
+  expect(usageBar.closest(".task-detail-scroll")).toBeNull();
+  const manage = usageBar.querySelector("a")!;
   expect(manage.getAttribute("aria-label")).toBe("내 파일 열기");
   expect(manage.textContent?.trim()).toBe("");
   expect(manage.querySelector("svg")?.getAttribute("width")).toBe("14");
   expect(manage.href).toBe("https://canvas.ssu.ac.kr/files");
   expect(manage.target).toBe("_blank");
-  expect(manage.nextElementSibling?.matches(".task-file-quota")).toBe(true);
+  expect(manage.nextElementSibling?.matches(".storage-usage-quota")).toBe(true);
   expect(manage.nextElementSibling?.textContent).toBe(summary);
-  const meter = footer.querySelector<HTMLElement>(".task-file-meter")!;
+  const meter = usageBar.querySelector<HTMLElement>(".storage-usage-meter")!;
   expect(meter.tabIndex).toBe(0);
   if (quota && quota.quota > 0) {
     expect(meter.getAttribute("role")).toBe("meter");
@@ -1007,7 +1008,7 @@ it.each([
       : { used: quota.quota_used, free: quota.quota - used };
     expect(segments.map(el => [el.className, Number(el.style.flexGrow)])).toEqual(
       Object.entries(expected).filter(([, size]) => size > 0)
-        .map(([key, size]) => [`task-file-meter-${key}`, size / scale]),
+        .map(([key, size]) => [`storage-usage-meter-${key}`, size / scale]),
     );
     const valueText = meter.getAttribute("aria-valuetext");
     expect(valueText).toContain("남은 공간");
@@ -1015,12 +1016,12 @@ it.each([
     if (!hasBreakdown) {
       expect(valueText).not.toContain("나머지 파일");
       const key = quota.quota_used === 0 ? "free" : "used";
-      const part = meter.querySelector(`.task-file-meter-${key}`)!;
+      const part = meter.querySelector(`.storage-usage-meter-${key}`)!;
       await act(async () => {
         part.dispatchEvent(new MouseEvent("mouseover", { bubbles: true, clientX: 105 }));
         meter.dispatchEvent(new MouseEvent("mouseenter", { clientX: 105 }));
       });
-      const card = footer.querySelector(".task-file-usage-card")!;
+      const card = usageBar.querySelector(".storage-usage-card")!;
       expect(card.querySelector("span")?.textContent).toBe(
         key === "free" ? "남은 공간" : "전체 사용량",
       );
@@ -1031,16 +1032,16 @@ it.each([
     }
     if (bytes === 12091) {
       expect(meter.getAttribute("aria-valuetext")).toContain("현재 할 일 11.8 KB (12,091 B)");
-      expect(footer.querySelector(".task-file-tooltip")).toBeNull();
+      expect(usageBar.querySelector(".storage-usage-tooltip")).toBeNull();
       await act(async () => manage.focus());
-      expect(footer.querySelector(".task-file-tooltip")?.textContent).toBe("내 파일 열기");
+      expect(usageBar.querySelector(".storage-usage-tooltip")?.textContent).toBe("내 파일 열기");
       await act(async () => manage.blur());
 
-      const card = () => footer.querySelector(".task-file-usage-card");
+      const card = () => usageBar.querySelector(".storage-usage-card");
       await act(async () => meter.parentElement!.dispatchEvent(new MouseEvent("mouseenter")));
       expect(card()).toBeNull();
-      const other = meter.querySelector(".task-file-meter-other")!;
-      const free = meter.querySelector(".task-file-meter-free")!;
+      const other = meter.querySelector(".storage-usage-meter-other")!;
+      const free = meter.querySelector(".storage-usage-meter-free")!;
       await act(async () => {
         other.dispatchEvent(new MouseEvent("mouseover", { bubbles: true, clientX: 105 }));
         meter.dispatchEvent(new MouseEvent("mouseenter", { clientX: 105 }));
@@ -1059,10 +1060,10 @@ it.each([
     expect(meter.children).toHaveLength(0);
   }
   await act(async () => meter.focus());
-  expect(footer.querySelectorAll(".task-file-tooltip")).toHaveLength(1);
-  const card = footer.querySelector(".task-file-usage-card")!;
+  expect(usageBar.querySelectorAll(".storage-usage-tooltip")).toHaveLength(1);
+  const card = usageBar.querySelector(".storage-usage-card")!;
   expect(card.textContent).not.toContain(summary);
-  const segment = card.querySelector(".task-file-usage-segment");
+  const segment = card.querySelector(".storage-usage-segment");
   expect(segment?.querySelector("span")?.textContent).toBe("현재 할 일");
   expect(card.textContent).not.toContain("나머지 파일");
   expect(card.textContent).not.toContain("남은 공간");
@@ -1070,12 +1071,19 @@ it.each([
     expect(segment?.querySelector("strong")?.textContent).toBe("11.8 KB");
   }
   if (archived) {
+    const footer = container.querySelector(".task-detail-footer")!;
+    expect(usageBar.nextElementSibling).toBe(footer);
+    await click(footer.querySelector(".planner-submit-danger-outline")!);
+    expect(container.querySelector(".storage-usage-bar")).toBeNull();
+    await click(footer.querySelector(".task-cancel")!);
+    expect(purgeArchive).not.toHaveBeenCalled();
+    expect(footer.previousElementSibling?.matches(".storage-usage-bar")).toBe(true);
     const button = footer.querySelector<HTMLButtonElement>(".task-detail-actions .planner-submit")!;
     expect(button.textContent).toBe("복원");
     await click(button);
     expect(restore).toHaveBeenCalledExactlyOnceWith("planner:1");
   } else {
-    expect(footer.querySelector(".task-detail-actions")).toBeNull();
+    expect(container.querySelector(".task-detail-footer")).toBeNull();
     expect(container.querySelector('.task-detail-heading [aria-label="개인 할 일 삭제"]')).not.toBeNull();
   }
 });
