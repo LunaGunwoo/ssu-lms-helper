@@ -1,15 +1,14 @@
-import controlsCss from './library-controls.css?raw';
 import tabCss from './library-tab.css?raw';
 import { browser } from 'wxt/browser';
 import { libraryLoginUrl } from '../library/seat-renewal';
 
 const title = '좌석 자동연장 · ssu-lms-helper';
 
-export function createLibraryTab(iconUrl: string, toggleAuto: () => void, refresh: () => void) {
+export function createLibraryTab(iconUrl: string, refresh: () => void) {
   const host = document.createElement('ssu-library-tab');
   const shadow = host.attachShadow({ mode: 'closed' });
   shadow.innerHTML = `
-    <style>${controlsCss}${tabCss}</style>
+    <style>${tabCss}</style>
     <div class="veil" aria-hidden="true" hidden></div>
     <header class="notice">
       <img class="icon" width="28" height="28" alt="">
@@ -19,7 +18,6 @@ export function createLibraryTab(iconUrl: string, toggleAuto: () => void, refres
       </div>
       <div class="controls">
         <span class="status" role="status"></span>
-        <button type="button" class="library-auto-toggle" hidden></button>
       </div>
       <div class="copy">
         <p class="guidance"></p>
@@ -30,14 +28,10 @@ export function createLibraryTab(iconUrl: string, toggleAuto: () => void, refres
   shadow.querySelector('img')!.src = iconUrl;
   const veil = shadow.querySelector<HTMLElement>('.veil')!;
   const status = shadow.querySelector('.status')!;
-  const button = shadow.querySelector('button')!;
   const guidance = shadow.querySelector('.guidance')!;
   const detail = shadow.querySelector('.detail')!;
   const login = shadow.querySelector('a')!;
   login.href = libraryLoginUrl;
-  button.addEventListener('click', event => {
-    if (event.isTrusted) toggleAuto();
-  });
 
   const inert = new Set<Element>();
   const icons = new Map<HTMLLinkElement, string>();
@@ -45,13 +39,13 @@ export function createLibraryTab(iconUrl: string, toggleAuto: () => void, refres
   const idleIconUrl = browser.runtime.getURL('/icon/library-off.png');
   favicon.rel = 'icon';
   favicon.type = 'image/png';
-  favicon.sizes.value = '32x32';
+  favicon.setAttribute('sizes', '32x32');
   let siteTitle = document.title;
   let appliedTitle: string | undefined;
 
   function identify() {
     const active = host.hasAttribute('data-active');
-    const nextTitle = `${active ? '켜짐' : host.hasAttribute('data-waiting') ? '대기' : '꺼짐'} · ${title}`;
+    const nextTitle = title;
     if (document.title !== appliedTitle) siteTitle = document.title;
     appliedTitle = nextTitle;
     if (document.title !== nextTitle) document.title = nextTitle;
@@ -79,13 +73,11 @@ export function createLibraryTab(iconUrl: string, toggleAuto: () => void, refres
 
   return {
     render(state: {
-      locked: boolean; active: boolean; waiting: boolean; buttonLabel: string | undefined; busy: boolean; loginLink: boolean;
+      locked: boolean; active: boolean; loginLink: boolean;
       status: string; guidance: string; detail: string;
     }) {
-      const modeChanged = host.hasAttribute('data-active') !== state.active ||
-        host.hasAttribute('data-waiting') !== state.waiting;
+      const modeChanged = host.hasAttribute('data-active') !== state.active;
       host.toggleAttribute('data-active', state.active);
-      host.toggleAttribute('data-waiting', state.waiting);
       if (!host.isConnected) {
         document.body.prepend(host);
         identify();
@@ -106,12 +98,7 @@ export function createLibraryTab(iconUrl: string, toggleAuto: () => void, refres
       } else unlock();
       host.toggleAttribute('data-locked', state.locked);
       veil.hidden = !state.locked;
-      button.hidden = !state.buttonLabel;
-      status.classList.toggle('status-announcement', !!state.buttonLabel);
-      button.setAttribute('aria-disabled', String(state.busy));
-      button.toggleAttribute('data-active', state.active);
       login.hidden = !state.loginLink;
-      write(button, state.buttonLabel ?? '');
       write(status, state.status);
       write(guidance, state.guidance);
       write(detail, state.detail);

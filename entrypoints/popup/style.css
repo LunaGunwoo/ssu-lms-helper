@@ -18,7 +18,6 @@ h1 { margin: 0; font-size: 15px; }
 .library-seat-row { display: flex; align-items: center; gap: 12px; margin-bottom: 8px; }
 .library-seat-row .library-seat-info { min-width: 0; margin: 0; }
 .library-seat-row .library-seat-info strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.library-auto-toggle { flex-shrink: 0; margin-inline-start: auto; white-space: nowrap; }
 .library-seat-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 .lms-settings { border-top: 1px solid #dce4e6; margin-top: 15px; padding-top: 10px; }
 .lms-settings summary { cursor: pointer; }

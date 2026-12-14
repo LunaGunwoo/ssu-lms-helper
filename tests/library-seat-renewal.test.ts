@@ -106,6 +106,36 @@ it('ignores an old success notice and accepts a new matching official notice onc
   }
 });
 
+it('reports a newly opened official entry prompt once and still watches for success', async () => {
+  const dialog = document.createElement('mat-dialog-container');
+  const entry = vi.fn();
+  const success = vi.fn();
+  const stop = watchRenewalNotice(document, success, entry);
+  try {
+    dialog.id = 'unrelated-dialog';
+    document.body.append(dialog);
+    await Promise.resolve();
+    expect(entry).not.toHaveBeenCalled();
+    dialog.remove();
+    dialog.id = 'checkinGuideDialog';
+    document.body.append(dialog);
+    await Promise.resolve();
+    expect(entry).toHaveBeenCalledOnce();
+    dialog.append(document.createElement('div'));
+    await Promise.resolve();
+    expect(entry).toHaveBeenCalledOnce();
+    const notice = document.createElement('mat-snack-bar-container');
+    notice.className = 'toast-message';
+    notice.textContent = '연장되었습니다.';
+    document.body.append(notice);
+    await Promise.resolve();
+    expect(success).toHaveBeenCalledOnce();
+  } finally {
+    stop();
+    document.body.replaceChildren();
+  }
+});
+
 it('requires one active seat and a matching official renewal confirmation', () => {
   const root = reservations();
   root.querySelector('button[color="accent"]')!.textContent = '예약취소';

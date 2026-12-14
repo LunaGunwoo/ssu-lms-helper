@@ -4,8 +4,8 @@ import { DebugPopup } from '../../src/ui/debug-popup';
 import { LibrarySeatCard, type LibraryCommand } from '../../src/ui/library-seat-card';
 import './style.css';
 
-const library: LibraryCommand = (action, target) => browser.runtime.sendMessage({
-  type: 'LIBRARY_CARD', action, key: target?.key, used: target?.used,
+const library: LibraryCommand = async action => browser.runtime.sendMessage({
+  type: 'LIBRARY_CARD', action, windowId: (await browser.windows.getCurrent()).id,
 });
 
 createRoot(document.getElementById('root')!).render(

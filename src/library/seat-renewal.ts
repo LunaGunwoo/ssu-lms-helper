@@ -24,17 +24,19 @@ export type LibraryPage =
   | { status: 'reserved'; reservationName: string; reservationKey: string }
   | { status: 'entry' };
 
-export type LibrarySnapshot = LibraryPage & { documentId: string; account?: string; renewedAttempt?: string };
-export type LibraryAction = 'status' | 'connect' | 'refresh' | 'renew' | 'auto-on' | 'auto-reserve' | 'auto-off';
-export type LibraryTarget = { key: string; used?: number };
-export type LibraryResult = 'renewed' | 'renewed-unverified' | 'entry' | 'unknown' | 'changed' | 'limit' | 'unavailable';
+export type LibrarySnapshot = LibraryPage & {
+  documentId: string;
+  account?: string;
+  renewedAttempt?: string;
+  entryAttempt?: string;
+};
+export type LibraryAction = 'status' | 'connect' | 'refresh';
+export type LibraryResult = 'renewed' | 'renewed-unverified' | 'entry' | 'unknown' | 'changed' | 'unavailable';
 export type LibraryView = {
   status: LibraryPage['status'] | 'load-error' | 'disconnected' | 'error';
   seat?: Seat;
   reservationName?: string;
-  reservationKey?: string;
-  autoEnabled?: boolean;
-  autoWaiting?: boolean;
+  entryRetryNeedsRefresh?: boolean;
   pending?: 'checking';
   result?: LibraryResult;
   blocked?: boolean;
@@ -42,20 +44,32 @@ export type LibraryView = {
 
 export type RenewalTarget = { attemptId: string; documentId: string; account: string; key: string; used: number };
 
-export function canStartLibraryAuto(view: LibraryView) {
-  return !!view.seat?.canWait && !view.blocked && !view.pending;
-}
-
-export function libraryAutoControl(view: LibraryView): {
-  action: 'auto-on' | 'auto-reserve'; label: string; target: LibraryTarget;
-} | {
-  action: 'auto-off'; label: string; target?: never;
-} | undefined {
-  if (view.autoWaiting) return { action: 'auto-off', label: '자동연장 예약 취소' };
-  if (view.autoEnabled) return { action: 'auto-off', label: '자동연장 중지' };
-  if (view.status === 'reserved' && view.reservationKey && !view.blocked && !view.pending)
-    return { action: 'auto-reserve', label: '자동연장 예약', target: { key: view.reservationKey } };
-  if (view.seat && canStartLibraryAuto(view)) return { action: 'auto-on', label: '자동연장 시작', target: view.seat };
+export function libraryNotice(view: LibraryView) {
+  switch (view.status) {
+    case 'login': return '도서관 탭에서 로그인해 주세요.';
+    case 'entry': return '도서관 탭에서 출입 확인을 진행해 주세요.';
+    case 'busy': return '도서관 탭에서 진행 중인 작업을 확인해 주세요.';
+    case 'away': return '좌석 자동연장으로 예약현황 탭을 다시 열어 주세요.';
+    case 'disconnected': return view.result === 'changed' ? '도서관 계정이 바뀌었습니다. 좌석 자동연장을 다시 눌러 주세요.' : '';
+    case 'error': return '도서관 연결 상태를 확인하지 못했습니다.';
+    case 'load-error': return '예약현황을 불러오지 못했습니다. 잠시 후 다시 확인합니다.';
+    case 'loading': return '예약현황을 확인하고 있어요.';
+  }
+  if (view.pending) return '연장 결과를 확인하고 있어요.';
+  if (view.entryRetryNeedsRefresh) return '출입 확인 후 확장 팝업에서 좌석 새로고침을 눌러 주세요.';
+  if (view.status === 'reserved') return '좌석 이용이 시작되면 자동연장합니다.';
+  if (view.status === 'empty') return '새 좌석 예약을 기다리고 있어요.';
+  if (view.status === 'unsupported') return '연장할 좌석을 확인할 수 없습니다.';
+  if (view.result === 'renewed') return '좌석이 연장됐습니다.';
+  if (view.blocked) return view.result === 'renewed-unverified'
+    ? '좌석이 연장됐습니다. 새 연장 횟수를 확인하고 있어요.'
+    : '이 회차의 연장 결과를 확인할 수 없어 재시도를 보류합니다.';
+  if (view.seat && view.seat.used >= view.seat.limit) return '이 좌석의 연장 가능 횟수를 모두 사용했습니다.';
+  if (view.result === 'entry') return '출입 안내가 닫혔습니다. 연장 가능 여부를 확인합니다.';
+  if (view.result === 'unavailable' && view.seat?.renewable)
+    return '연장을 실행하지 못했습니다. 잠시 후 다시 시도합니다.';
+  if (view.seat?.renewable) return '좌석 연장을 준비하고 있어요.';
+  return view.seat?.canWait ? '연장 가능 시점을 기다리고 있어요.' : '이 좌석은 현재 연장할 수 없습니다.';
 }
 
 function button(root: ParentNode, selector: string, label: string) {
@@ -141,9 +155,10 @@ export function renewalConfirmation(dialog: Element | null) {
   return button(dialog, '[md-dialog-actions] button[color="primary"]', '확인');
 }
 
-export function watchRenewalNotice(page: Document, onSuccess: () => void) {
+export function watchRenewalNotice(page: Document, onSuccess: () => void, onEntry?: () => boolean | void) {
   const selector = 'mat-snack-bar-container.toast-message';
   const existing = new Set(page.querySelectorAll(selector));
+  let entryReported = !!page.getElementById('checkinGuideDialog');
   const observer = new MutationObserver(() => {
     for (const notice of page.querySelectorAll(selector)) {
       if (!existing.has(notice) && notice.textContent?.trim() === '연장되었습니다.') {
@@ -151,6 +166,9 @@ export function watchRenewalNotice(page: Document, onSuccess: () => void) {
         onSuccess();
         return;
       }
+    }
+    if (!entryReported && page.getElementById('checkinGuideDialog')) {
+      entryReported = onEntry?.() !== false;
     }
   });
   observer.observe(page.body, { childList: true, subtree: true, characterData: true });
