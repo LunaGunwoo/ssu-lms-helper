@@ -1,6 +1,6 @@
 {
   "name": "ssu-lms-helper",
-  "version": "0.8.2",
+  "version": "0.8.3",
   "private": true,
   "type": "module",
   "license": "MIT",
@@ -25,6 +25,7 @@
     "lucide-react": "1.66.0",
     "mdast-util-from-markdown": "2.1.0",
     "mermaid": "12.4.0",
+    "micromark-util-character": "2.1.1",
     "react": "19.3.0",
     "react-dom": "19.3.0",
     "rehype-katex": "7.0.1",
@@ -39,7 +40,11 @@
     "fake-indexeddb": "6.2.7",
     "happy-dom": "21.0.4",
     "jsdom": "29.1.1",
+    "micromark-extension-math": "3.1.0",
+    "micromark-util-types": "2.0.3",
+    "remark-parse": "11.0.0",
     "typescript": "5.9.3",
+    "unified": "11.0.5",
     "vite": "8.3.3",
     "vitest": "5.0.3",
     "wxt": "0.21.4"

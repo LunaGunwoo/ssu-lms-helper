@@ -4,7 +4,19 @@ export default defineConfig({
   manifestVersion: 3,
   imports: false,
   modules: ['@wxt-dev/module-react'],
-  vite: () => ({ build: { rolldownOptions: { output: { charset: 'ascii' } } } }),
+  vite: () => ({
+    build: { rolldownOptions: { output: { charset: 'ascii' } } },
+    plugins: [{
+      name: 'inline-katex-woff2',
+      enforce: 'pre',
+      transform(css, id) {
+        if (!id.endsWith('/katex/dist/katex.min.css')) return;
+        // WXT moves @font-face into the host document. Keep font URLs self-contained.
+        return css.replace(/src:url\((fonts\/KaTeX_[\w-]+\.woff2)\)[^;}]+/g,
+          'src:url($1?inline) format("woff2")');
+      },
+    }],
+  }),
   hooks: {
     'vite:build:extendConfig': (entrypoints, config) => {
       if (entrypoints[0]?.name !== 'memo-mermaid' || !config.build?.lib) return;

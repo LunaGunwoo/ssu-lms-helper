@@ -442,9 +442,17 @@
   cursor: pointer;
 }
 .wmde-markdown .memo-diagram { display: block; margin-block: 8px; }
-.wmde-markdown .katex:has(> math[display="block"]) {
-  display: block;
+/* KaTeX resets its counters on body, outside the memo's shadow tree. */
+.wmde-markdown { counter-reset: katexEqnNo mmlEqnNo; }
+.wmde-markdown .katex-display {
   max-inline-size: 100%;
   overflow-x: auto;
+  overflow-y: hidden;
+  padding: 0.35em;
 }
-.wmde-markdown math[display="block"] { padding-block-end: 0.5em; }
+.wmde-markdown .katex-display > .katex {
+  min-inline-size: max-content;
+}
+.wmde-markdown .katex-display > .katex > .katex-html:has(> .katex-tag) {
+  padding-inline: 2em;
+}
