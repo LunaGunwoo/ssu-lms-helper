@@ -23,6 +23,7 @@ import {
 import { browser } from "wxt/browser";
 import { defineContentScript } from "wxt/utils/define-content-script";
 import { isDashboard, waitForDashboard } from "../src/dashboard";
+import { watchDashboardLayout } from "../src/dashboard-layout";
 import { startCourseTitleLinks } from "../src/lms/course-title-links";
 import { isCanvasUrl, PAGE_MATCHES } from "../src/messaging/ready";
 import { reportReady } from "../src/messaging/report-ready";
@@ -778,8 +779,10 @@ export default defineContentScript({
         ctx.signal,
       );
     };
+    const syncLayout = watchDashboardLayout(document, ctx.signal);
     let main: Element | null = document.querySelector(".xn-main-section");
     const observer = new MutationObserver(() => {
+      syncLayout();
       const current = document.querySelector(".xn-main-section");
       const dashboard = isDashboard(document);
       syncCourseTitles(dashboard ? current : null);
