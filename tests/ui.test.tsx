@@ -13,7 +13,7 @@ vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
 beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(now); vi.spyOn(document, 'hidden', 'get').mockReturnValue(false); });
 afterEach(() => { document.body.innerHTML = ''; vi.restoreAllMocks(); vi.useRealTimers(); });
 const now = Date.parse('2026-11-03T00:00:00Z');
-it('counts quizzes separately and keeps their direct links when handled and absent from the feed', async () => {
+it('keeps handled quiz links until the quiz leaves the feed', async () => {
   const host = document.createElement('div'), root = createRoot(host);
   const quiz: TaskRow = { ...row, key: 'assignment:1:3', type: '퀴즈', title: 'Quiz', quizId: '99',
     courseId: '1', termId: '10', href: 'https://canvas.ssu.ac.kr/courses/1/quizzes/99',
@@ -33,12 +33,14 @@ it('counts quizzes separately and keeps their direct links when handled and abse
   expect(host.querySelector('tbody tr a')?.getAttribute('target')).toBe('_blank');
   await checks.toggle(quiz, true);
   expect(personalRows(latest).handled).toHaveLength(1);
-  latest = { ...latest, assignments: emptySection('confirmed') };
   await paint();
   await act(async () => (host.querySelectorAll('[role="tab"]')[1] as HTMLButtonElement).click());
   expect(host.querySelector('tbody tr a')?.getAttribute('href')).toBe(quiz.href);
   expect(host.textContent).toContain('퀴즈 1');
-  await checks.toggle(personalRows(latest).handled[0]!, false);
+  latest = { ...latest, assignments: emptySection('confirmed') };
+  await paint();
+  expect(host.querySelector('tbody tr a')).toBeNull();
+  expect(host.textContent).toContain('퀴즈 0');
   expect(personalRows(latest).handled).toHaveLength(0);
   await act(async () => root.unmount());
 });
@@ -63,11 +65,16 @@ it('uses the same video action in both tabs, locks only the loading video and di
   latest = { ...latest, personal: { status: 'saved', pending: 0, records: [record] } }; await paint();
   await act(async () => (host.querySelectorAll('[role="tab"]')[1] as HTMLButtonElement).click());
   expect((host.querySelector('.video-trigger') as HTMLButtonElement).disabled).toBe(true);
-  latest = { ...latest, videos: emptySection('confirmed'), videoNavigation: { [video.key]: { status: 'failed', message: '영상 링크를 확인하지 못했습니다.', href: 'https://canvas.ssu.ac.kr/courses/1/external_tools/90', linkLabel: '주차 학습 목록 열기' } } }; await paint();
+  latest = { ...latest, videoNavigation: { [video.key]: { status: 'failed', message: '영상 링크를 확인하지 못했습니다.', href: 'https://canvas.ssu.ac.kr/courses/1/external_tools/90', linkLabel: '주차 학습 목록 열기' } } }; await paint();
   expect(host.querySelector('[role="alert"] a')?.getAttribute('href')).toBe('https://canvas.ssu.ac.kr/courses/1/external_tools/90');
   expect(host.querySelector('[role="alert"] a')?.getAttribute('target')).toBe('_blank');
   await act(async () => (host.querySelector('.video-trigger') as HTMLButtonElement).click());
   expect(openVideo).toHaveBeenCalledTimes(2); expect(openVideo).toHaveBeenLastCalledWith(expect.objectContaining({ key: video.key }));
+  latest = { ...latest, videos: emptySection('confirmed') }; await paint();
+  expect(host.querySelector('.video-trigger')).toBeNull();
+  expect(host.textContent).toContain('동영상 0');
+  expect(host.textContent).toContain('처리함이 비어 있습니다.');
+  expect(change).not.toHaveBeenCalled();
   await act(async () => root.unmount());
 });
 it('renders safe text, counts, detail triggers, the video link and a disabled refresh while collecting', async () => {

@@ -130,13 +130,33 @@ it('publishes a per-item acknowledgement while another source write is still wai
   gate.resolve(); await syncing;
   expect((await worker.handle({ type: 'PERSONAL_READ', user }, remote)).itemStates).toEqual([]);
 });
-it('preserves handled snapshots missing from the source and never resurrects them on restore', () => {
+it('never adds missing assignments from stored checks', () => {
   const r = record();
   const state = { busy: false, message: '', assignments: { status: 'confirmed' as const, rows: [] }, videos: { status: 'confirmed' as const, rows: [] }, termIds: ['10'], personal: { records: [r], pending: 0, status: 'saved' as const } };
-  expect(personalRows(state).handled[0]).toMatchObject({ title: snapshot.title, note: expect.stringContaining('마지막 확인') });
+  expect(personalRows(state)).toEqual({ todo: [], handled: [] });
   expect(personalRows({ ...state, personal: { ...state.personal, records: [{ ...r, value: 'none' }] } })).toEqual({ todo: [], handled: [] });
   expect(personalRows({ ...state, termIds: ['20'] }).handled).toEqual([]);
   expect(personalRecordSchema.safeParse({ ...r, snapshot: { ...snapshot, key: 'assignment:9:2' } }).success).toBe(false);
+});
+
+it('keeps checks through incomplete reads and only displays matching current rows', () => {
+  const records = [
+    record(),
+    { ...record(), snapshot: { ...snapshot, key: 'assignment:1:3', type: '퀴즈' as const, quizId: '4' } },
+    { ...record(), snapshot: { ...snapshot, key: 'video:["1","2","3","4",null]', type: '동영상' as const } },
+    { ...record(), snapshot: { ...snapshot, key: 'assignment:5:6', courseId: '5' } },
+  ];
+  const section = { status: 'confirmed' as const, rows: [] };
+  const state = { busy: false, message: '', assignments: section, videos: section, termIds: ['10'],
+    personal: { records, pending: 0, status: 'saved' as const } };
+  for (const status of ['loading', 'failed', 'confirmed'] as const) {
+    const empty = { ...section, status };
+    expect(personalRows({ ...state, assignments: empty, videos: empty })).toEqual({ todo: [], handled: [] });
+  }
+  const current = { ...snapshot, title: 'Updated', href: '', note: '' };
+  expect(personalRows({ ...state, assignments: { status: 'partial', rows: [current] } }))
+    .toEqual({ todo: [], handled: [current] });
+  expect(records).toHaveLength(4);
 });
 
 it('merges three simultaneous empty sync requests into one remote read', async()=>{

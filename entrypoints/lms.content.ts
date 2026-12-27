@@ -492,6 +492,15 @@ export default defineContentScript({
           return;
         }
         if (isCurrentScope()) {
+          // Assignment-only refreshes reuse the previous video section.
+          if (!refreshVideos) {
+            const activeIds = new Set(courses.map(course => course.id));
+            state.videos = {
+              ...state.videos,
+              rows: state.videos.rows.filter(row => row.courseId && activeIds.has(row.courseId)),
+            };
+            for (const id of videoScope.unlocks.keys()) if (!activeIds.has(id)) videoScope.unlocks.delete(id);
+          }
           state.availableCourses = courses.map((course) => ({
             id: course.id,
             name: course.name,

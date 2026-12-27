@@ -170,7 +170,6 @@ export function TodoPanel({
       state.videos.rows,
       state.planner?.rows,
       state.personal,
-      state.termIds,
       state.checks,
       state.videoLinks,
     ],

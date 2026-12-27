@@ -24,7 +24,7 @@ export type TaskRow = {
   due: PendingVideo["due"];
   note: string;
 } & (
-  | { type: "과제" | "동영상" | "퀴즈"; href: string; quizId?: string | undefined }
+  | { type: "과제" | "동영상" | "퀴즈"; href: string; quizId?: string | undefined; redoSubmittedAt?: string | null }
   | {
       type: "개인";
       markedComplete: boolean | null;
@@ -100,6 +100,9 @@ export function assignmentSection(
       if (item.lockedForUser === null) notes.push("접근 정보 확인 필요");
       return {
         ...source, courseName: item.courseName, title: item.title, due: item.due,
+        ...(item.officialState === "resubmit_required" ? {
+          redoSubmittedAt: item.submission?.submittedAt.kind === "known" ? item.submission.submittedAt.at : null,
+        } : {}),
         href: sourceLink(source).href, note: notes.join(" · "),
       };
     }),
@@ -161,38 +164,11 @@ export function personalRows(state: PanelState) {
         }
       : row,
   );
-  const records =
-    state.personal?.records.filter(
-      (r) =>
-        r.value === "handled" &&
-        (!state.termIds || state.termIds.includes(r.snapshot.termId)),
-    ) ?? [];
-  const currentKeys = new Set(current.map(row=>row.key));
-  const candidates = sortRows([
-    ...current,
-    ...records
-      .filter(
-        (record) => !currentKeys.has(record.snapshot.key),
-      )
-      .map((record) => {
-        const link = sourceLink(record.snapshot, state.videoLinks);
-        return {
-          ...record.snapshot,
-          ...link,
-          note: ["마지막 확인 정보 · 현재 목록에서 확인되지 않음", link.note]
-            .filter(Boolean)
-            .join(" · "),
-        };
-      }),
-  ]);
-  return {
-    todo: candidates.filter(
-      (row) => taskCheckState(row, state).checked !== true,
-    ),
-    handled: candidates.filter(
-      (row) => taskCheckState(row, state).checked === true,
-    ),
-  };
+  const todo: TaskRow[] = [], handled: TaskRow[] = [];
+  for (const row of current) {
+    (taskCheckState(row, state).checked === true ? handled : todo).push(row);
+  }
+  return { todo, handled };
 }
 const collator = new Intl.Collator("ko");
 export function sortedRows(state: PanelState) {

@@ -97,7 +97,7 @@ describe('assignment adapter', () => {
     const rows = assignmentSection(report.mock.calls[0]![0]).rows;
     expect(rows.map(r => r.key)).toEqual(['assignment:10:7','assignment:10:8']);
     expect(rows[0]).toMatchObject({ type: '퀴즈', note: '응시 상태 확인 필요', href: origin + '/courses/10/assignments/7' });
-    expect(rows[1]?.note).toBe('재응시 요청');
+    expect(rows[1]).toMatchObject({ note: '재응시 요청', redoSubmittedAt: '2026-10-10T00:00:01.000Z' });
     vi.setSystemTime(Date.parse(start));
     expect(await reportAssignments([course(10)], user, controller.signal, report)).toBeNull();
     expect(report.mock.calls[1]![0].items.map((item: Assignment) => item.id)).toEqual(['9','7','8']);

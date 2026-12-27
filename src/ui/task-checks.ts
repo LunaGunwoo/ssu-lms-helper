@@ -10,10 +10,18 @@ function indexState(state:PanelState) {
     restoring:new Map(Object.values(state.restorations??{}).map(item=>[item.noteId,item])),
     source:new Map((state.personal?.itemStates??[]).map(item=>[item.key,item])),
     planner:new Map((state.planner?.rows??[]).map(item=>[item.key,item])),
-    handled:new Set((state.personal?.records??[]).filter(record=>record.value==='handled').map(record=>record.snapshot.key)),
+    handled:new Map((state.personal?.records??[]).filter(record=>record.value==='handled').map(record=>[record.snapshot.key, record])),
   };
 }
 const indexes=new WeakMap<PanelState,ReturnType<typeof indexState>>();
+
+function matchesCheck(record: PersonalRecord | undefined, redoSubmittedAt?: string | null) {
+  if (!record) return false;
+  if (redoSubmittedAt === undefined) return true;
+  if (record.redoSubmittedAt === undefined) return false;
+  // Only two known submission times can distinguish successive requests.
+  return redoSubmittedAt === null || record.redoSubmittedAt === null || redoSubmittedAt === record.redoSubmittedAt;
+}
 
 export function taskCheckState(row: TaskRow, state: PanelState) {
   let index=indexes.get(state);if(!index){index=indexState(state);indexes.set(state,index);}
@@ -23,7 +31,8 @@ export function taskCheckState(row: TaskRow, state: PanelState) {
   const operation = state.checks?.[row.key];
   const source = row.type === '개인' ? undefined : index.source.get(row.key);
   const current = row.type === '개인' ? index.planner.get(row.key) ?? row : row;
-  const checked = operation?.checked ?? (current.type === '개인' ? current.markedComplete : index.handled.has(row.key));
+  const checked = operation?.checked ?? (current.type === '개인' ? current.markedComplete :
+    matchesCheck(index.handled.get(row.key), current.redoSubmittedAt));
   return { checked, disabled: !!restoring?.uncertain || !!editing?.uncertain || !!deletion?.uncertain, saving: restoring?.saving || deletion?.saving || editing?.saving || operation?.status === 'saving' || source?.status === 'saving',
     message: (deletion?.message || editing?.message || operation?.message) ?? (source?.status === 'uncertain' ? '저장 결과 확인 필요' : source?.status === 'failed' ? '이 기기에 저장됨 · LMS 저장 대기' : '') };
 }
@@ -54,6 +63,7 @@ export function createTaskChecks(getState: () => PanelState, save: (command: Che
         if (row.type !== '개인') {
           const snapshot = snapshotSchema.parse({ key: row.key, courseId: row.courseId, termId: row.termId, courseName: row.courseName, title: row.title, type: row.type, due: row.due, ...(row.quizId ? { quizId: row.quizId } : {}) });
           record = { schemaVersion: 1, value: checked ? 'handled' : 'none', mutationId: crypto.randomUUID(), updatedAt: new Date().toISOString(), snapshot };
+          if (checked && row.redoSubmittedAt !== undefined) record.redoSubmittedAt = row.redoSubmittedAt;
         }
         const result = await save({ row, checked, ...(record ? { record } : {}) });
         if (generation !== current) return;

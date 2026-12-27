@@ -7,30 +7,38 @@ import { personalRecordSchema, sourceKey, type PersonalRecord } from './model';
 const entrySchema = z.object({
   state: personalRecordSchema,
   quiz: z.object({ mutationId: z.uuid(), id: z.string().regex(/^[1-9]\d*$/).optional() }).optional(),
+  redo: z.object({ mutationId: z.uuid(), submittedAt: z.iso.datetime({ offset: true }).nullable() }).optional(),
 });
-function quizEntry(record: PersonalRecord) {
+function pack(record: PersonalRecord) {
+  const { redoSubmittedAt, ...state } = record;
   const { quizId, ...snapshot } = record.snapshot;
+  const quiz = snapshot.type === '퀴즈';
   return {
-    state: { ...record, snapshot: { ...snapshot, type: '과제' } },
-    quiz: { mutationId: record.mutationId, ...(quizId ? { id: quizId } : {}) },
+    state: quiz ? { ...state, snapshot: { ...snapshot, type: '과제' } } : state,
+    ...(quiz ? { quiz: { mutationId: record.mutationId, ...(quizId ? { id: quizId } : {}) } } : {}),
+    ...(redoSubmittedAt !== undefined ? { redo: { mutationId: record.mutationId, submittedAt: redoSubmittedAt } } : {}),
   };
 }
-function unpack({ state, quiz }: z.infer<typeof entrySchema>): PersonalRecord {
-  if (!quiz || quiz.mutationId !== state.mutationId || state.snapshot.type !== '과제') return state;
-  return { ...state, snapshot: { ...state.snapshot, type: '퀴즈', ...(quiz.id ? { quizId: quiz.id } : {}) } };
+function unpack({ state, quiz, redo }: z.infer<typeof entrySchema>): PersonalRecord {
+  if (state.snapshot.type !== '과제') return state;
+  if (quiz?.mutationId === state.mutationId)
+    state.snapshot = { ...state.snapshot, type: '퀴즈', ...(quiz.id ? { quizId: quiz.id } : {}) };
+  if (redo?.mutationId === state.mutationId && state.value === 'handled')
+    state.redoSubmittedAt = redo.submittedAt;
+  return state;
 }
 export async function executePersonal(user: CurrentUser, record: PersonalRecord | null, signal: AbortSignal) {
   const check = async () => { const actual = await getCurrentUser(signal); if (actual.id !== user.id || actual.loginId !== user.loginId) throw new LmsRequestError('ACCOUNT_CHANGED'); };
   await check();
-  const quiz = record?.snapshot.type === '퀴즈';
+  const wholeEntry = record?.snapshot.type === '퀴즈' || record?.redoSubmittedAt !== undefined;
   const data = await requestSourceJson(record ? sourceKey(record.snapshot.key) : null, record ? 'PUT' : 'GET',
-    signal, quiz ? quizEntry(record) : record ?? undefined, quiz);
+    signal, record && wholeEntry ? pack(record) : record ?? undefined, wholeEntry);
   await check();
   if (data === null && !record) return [];
   const envelope = z.object({ data: z.unknown() }).parse(data);
   if (JSON.stringify(envelope.data).length > 5 * 1024 * 1024) throw new LmsRequestError('INVALID_RESPONSE');
   if (record) {
-    const saved = quiz ? unpack(entrySchema.parse(envelope.data)) : personalRecordSchema.parse(envelope.data);
+    const saved = wholeEntry ? unpack(entrySchema.parse(envelope.data)) : personalRecordSchema.parse(envelope.data);
     if (JSON.stringify(saved) !== JSON.stringify(record)) throw new LmsRequestError('INVALID_RESPONSE');
     return [saved];
   }

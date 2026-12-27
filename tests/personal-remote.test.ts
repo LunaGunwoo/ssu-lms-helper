@@ -5,9 +5,13 @@ const user = { id: '42', loginId: 'fixture' };
 const record: PersonalRecord = { schemaVersion: 1, value: 'handled', mutationId: crypto.randomUUID(), updatedAt: new Date().toISOString(), snapshot: { key: 'assignment:1:2', courseId: '1', termId: '10', courseName: 'Fixture', title: 'Fixture', type: '과제', due: { kind: 'none' } } };
 const response = (data: unknown, url: string) => Object.defineProperty(new Response(JSON.stringify(data)), 'url', { value: url });
 afterEach(() => { vi.unstubAllGlobals(); });
-it('round trips quiz metadata beside a legacy assignment and ignores stale metadata', async () => {
+it.each([
+  { quizId: '88', redo: {} },
+  { quizId: '88', redo: { redoSubmittedAt: '2026-11-02T01:00:00.000Z' } },
+  { quizId: null, redo: { redoSubmittedAt: null } },
+])('round trips metadata beside a legacy assignment and ignores stale metadata %j', async ({ quizId, redo }) => {
   vi.stubGlobal('document', { cookie: '_csrf_token=fixture' });
-  const quiz: PersonalRecord = { ...record, snapshot: { ...record.snapshot, type: '퀴즈', quizId: '88' } };
+  const checked: PersonalRecord = { ...record, snapshot: quizId ? { ...record.snapshot, type: '퀴즈', quizId } : record.snapshot, ...redo };
   const key = sourceKey(record.snapshot.key);
   let entry = { state: record, quiz: { mutationId: '', id: '' } };
   vi.stubGlobal('fetch', vi.fn(async (input, init) => {
@@ -21,9 +25,11 @@ it('round trips quiz metadata beside a legacy assignment and ignores stale metad
     return response({ data: { [key]: entry } }, url);
   }));
   const signal = new AbortController().signal;
-  expect(await executePersonal(user, quiz, signal)).toEqual([quiz]);
+  expect(await executePersonal(user, checked, signal)).toEqual([checked]);
+  expect(fetch).toHaveBeenCalledTimes(3);
   expect(entry.state).toEqual(record);
-  expect(await executePersonal(user, null, signal)).toEqual([quiz]);
+  expect(await executePersonal(user, null, signal)).toEqual([checked]);
+  expect(fetch).toHaveBeenCalledTimes(6);
   entry.state.mutationId = crypto.randomUUID();
   expect(await executePersonal(user, null, signal)).toEqual([entry.state]);
 });

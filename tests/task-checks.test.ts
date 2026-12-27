@@ -11,6 +11,32 @@ function setup() {
   const checks = createTaskChecks(() => state, save, operations => { state = { ...state, checks: operations }; });
   return { checks, save, pending, state: () => state, update: (next: Partial<PanelState>) => { state = { ...state, ...next }; } };
 }
+it.each(['과제', '퀴즈'] as const)('requires a fresh check for a new %s redo', async type => {
+  const h = setup();
+  const original = { ...row, type };
+  const save = async (item: TaskRow, checked: boolean) => {
+    const saving = h.checks.toggle(item, checked);
+    const job = h.pending.at(-1)!;
+    h.update({ personal: { records: [job.command.record!], pending: 0, status: 'saved' } });
+    job.resolve({ status: 'saved' });
+    await saving;
+    return job.command.record!;
+  };
+  await save(original, true);
+  const redo = { ...original, redoSubmittedAt: '2026-11-02T01:00:00.000Z' };
+  h.update({ assignments: { status: 'confirmed', rows: [redo] } });
+  expect(personalRows(h.state()).todo).toContainEqual(redo);
+  expect(h.save).toHaveBeenCalledOnce();
+  expect(await save(redo, true)).toMatchObject({ redoSubmittedAt: redo.redoSubmittedAt });
+  expect(personalRows(h.state()).handled).toEqual([redo]);
+  expect(taskCheckState({ ...redo, redoSubmittedAt: '2026-11-03T01:00:00.000Z' }, h.state()).checked).toBe(false);
+  const unknown = { ...redo, redoSubmittedAt: null };
+  expect(taskCheckState(unknown, h.state()).checked).toBe(true);
+  expect(await save(redo, false)).not.toHaveProperty('redoSubmittedAt');
+  expect(taskCheckState(unknown, h.state()).checked).toBe(false);
+  expect(await save(unknown, true)).toMatchObject({ redoSubmittedAt: null });
+  expect(taskCheckState(unknown, h.state()).checked).toBe(true);
+});
 it('moves all types immediately, rejects a same-tick duplicate and allows different items concurrently', async () => {
   const h = setup();
   const first = h.checks.toggle(row, true); const duplicate = h.checks.toggle(row, false); const second = h.checks.toggle(note, true);

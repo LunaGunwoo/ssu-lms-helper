@@ -331,7 +331,7 @@ describe("shared page entrypoint", () => {
       scope,
     };
   };
-  it("looks up a video only on click, blocks duplicate clicks, and caches across handled snapshots", async () => {
+  it("looks up a video only on click, blocks duplicate clicks, and reuses the result", async () => {
     let finish!: (value: modulesApi.VideoResult) => void;
     const read = vi.spyOn(modulesApi, "getVideos").mockImplementationOnce(
       () =>
@@ -356,10 +356,7 @@ describe("shared page entrypoint", () => {
       moduleItemId: "1001",
       toolId: "90",
     });
-    open({
-      ...videoRow,
-      note: "마지막 확인 정보 · 현재 목록에서 확인되지 않음",
-    });
+    open(videoRow);
     await vi.advanceTimersByTimeAsync(0);
     expect(read).toHaveBeenCalledOnce();
     expect(videoRuntime.sendMessage).toHaveBeenCalledTimes(2);
@@ -1859,7 +1856,18 @@ describe("assignment unlock refresh", () => {
   });
 
   it("uses fresh course end flags instead of querying an ended course", async () => {
+    vi.mocked(reportPendingVideos).mockImplementationOnce(async (_terms, _courses, _user, _signal, report, scope) => {
+      scope!.unlocks.set("101", now + 2_000);
+      report?.({ status: "confirmed", checkedAt: now, items: [{
+        courseId: "101", courseName: "Fixture course", title: "Video", mediaType: "movie",
+        sectionId: "1", unitId: "2", componentId: "3", generatedFromLectureContent: false,
+        due: { kind: "none" },
+      }] });
+      return true;
+    });
     const h = await setup([now + 1_000]);
+    const ui = await vi.mocked(createPanel).mock.results.at(-1)!.value;
+    expect(ui.update.mock.calls.at(-1)![0].videos.rows).toHaveLength(1);
     h.fetchMock.mockResolvedValueOnce(
       h.response(
         [{ id: 101, term_id: 10, name: "Fixture course", ended: true }],
@@ -1867,6 +1875,10 @@ describe("assignment unlock refresh", () => {
       ),
     );
     await vi.advanceTimersByTimeAsync(1_000);
+    expect(ui.update.mock.calls.at(-1)![0]).toMatchObject({
+      availableCourses: [],
+      videos: { rows: [] },
+    });
     expect(h.courses()).toHaveLength(2);
     expect(h.assignments()).toHaveLength(1);
     expect(h.summary()).toMatchObject({ count: 0, displayedCount: 0 });

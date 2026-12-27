@@ -19,7 +19,12 @@ export const snapshotSchema = z.strictObject({
       typeof a[3] === 'string' && /^[1-9]\d*$/.test(a[3]) && (a[4] === null || typeof a[4] === 'boolean');
   } catch { return false; }
 });
-export const personalRecordSchema = z.strictObject({ schemaVersion: z.literal(1), value: z.enum(['none', 'handled']), mutationId: z.uuid(), updatedAt: z.iso.datetime({ offset: true }), snapshot: snapshotSchema });
+export const personalRecordSchema = z.strictObject({
+  schemaVersion: z.literal(1), value: z.enum(['none', 'handled']), mutationId: z.uuid(),
+  updatedAt: z.iso.datetime({ offset: true }), snapshot: snapshotSchema,
+  // Absent for ordinary checks, null for a redo without a known submission time.
+  redoSubmittedAt: z.iso.datetime({ offset: true }).nullable().optional(),
+});
 export type PersonalRecord = z.infer<typeof personalRecordSchema>;
 export type PersonalSnapshot = z.infer<typeof snapshotSchema>;
 export type PersonalView = { retryAt?: number; failureKind?: 'read' | 'write'; records: PersonalRecord[]; pending: number; status: 'local' | 'saved' | 'pending' | 'uncertain' | 'failed' | 'auth'; checkedAt?: number; revision?: number;
