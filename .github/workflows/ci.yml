@@ -28,11 +28,18 @@ jobs:
       - name: Verify Chrome release
         env:
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           version=$(jq -r .version package.json)
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
           if [[ ! "$BASE" =~ ^0+$ ]]; then
-            previous=$(git show "$BASE:package.json" | jq -er .version)
+            if git cat-file -e "$BASE^{commit}" 2>/dev/null; then
+              previous=$(git show "$BASE:package.json" | jq -er .version)
+            else
+              # A force push can leave the previous tip outside the fetched history.
+              previous=$(gh api -H 'Accept: application/vnd.github.raw+json' \
+                "repos/$GITHUB_REPOSITORY/contents/package.json?ref=$BASE" | jq -er .version)
+            fi
             printf '%s\n%s\n' "$previous" "$version" | sort -V -C
           fi
           jq -e --arg v "$version" '.version==$v and .packages[""].version==$v' package-lock.json
